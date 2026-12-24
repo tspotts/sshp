@@ -50,9 +50,20 @@ func TestUsageErrorExitsTwoWithMessageOnStderr(t *testing.T) {
 	}
 }
 
-func TestValidRunParses(t *testing.T) {
-	// Nothing is executed yet; a valid command line must not be an error.
-	if code, out, errOut := runSSHP("h1\n", "uname"); code != 0 || out != "" || errOut != "" {
+func TestDryRunPrintsMarkerAndRunsNothing(t *testing.T) {
+	// The program does not exist: a dry run never looks for it.
+	code, out, errOut := runSSHP("h1\n", "-n", "-x", "/no/such/ssh", "uname")
+	if code != 0 || out != "(dry run)\n" || errOut != "" {
 		t.Errorf("code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+}
+
+func TestMissingSSHExitsThreeBeforeAnyOutput(t *testing.T) {
+	code, out, errOut := runSSHP("h1\n", "-x", "/no/such/ssh", "uname")
+	if code != 3 || out != "" {
+		t.Errorf("code=%d stdout=%q", code, out)
+	}
+	if !strings.HasPrefix(errOut, "sshp: ") || !strings.Contains(errOut, "/no/such/ssh") {
+		t.Errorf("stderr=%q", errOut)
 	}
 }
