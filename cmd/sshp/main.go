@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -15,8 +16,23 @@ import (
 	"github.com/tspotts/sshp/internal/supervisor"
 )
 
-// version is stamped at release time (-ldflags "-X main.version=...").
+// version is stamped at release time (-ldflags "-X main.version=..."); "dev"
+// means it was not, and resolveVersion looks elsewhere.
 var version = "dev"
+
+// resolveVersion is what -v prints: the stamped value if there is one, else
+// the main module version the Go toolchain recorded (set by "go install
+// ...@v0.1.0"), else "dev". A plain local build records "(devel)", which says
+// nothing, so it falls through to "dev".
+func resolveVersion(stamped string, info *debug.BuildInfo) string {
+	if stamped != "dev" {
+		return stamped
+	}
+	if info != nil && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return "dev"
+}
 
 func main() {
 	disableSIGPIPEDeath()
@@ -34,7 +50,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		fmt.Fprint(stdout, cli.Usage)
 		return 0
 	case errors.Is(err, cli.ErrVersion):
-		fmt.Fprintln(stdout, version)
+		info, _ := debug.ReadBuildInfo()
+		fmt.Fprintln(stdout, resolveVersion(version, info))
 		return 0
 	case errors.As(err, &usageErr):
 		fmt.Fprintf(stderr, "sshp: %v\nTry 'sshp -h' for more information.\n", err)
