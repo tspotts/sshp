@@ -76,7 +76,14 @@
 //     retried, the notice, the backoff and jitter formula, and the cancellable
 //     delay (halt) that shutdown calls.
 //   - A spawn failure is a Target failure: a Message "failed to start <prog>:
-//     <err>" on stderr, TargetResult.Err set, ExitCode -1.
+//     <err>" on stderr, TargetResult.Err set, ExitCode -1. Deviation from the
+//     decision in #6, which makes a failure to create the pipes a Run-level
+//     failure (exit 3): os/exec creates the pipes inside cmd.Start, so that
+//     failure and a failed fork/exec come back as the same kind of error, and
+//     tickets #11 and #15 say a spawn failure of a single Target is a (retryable)
+//     Target failure. Every Start error is therefore treated that way, so
+//     running out of file descriptors fails the Targets that hit it (exit 1)
+//     instead of ending the Run with exit 3.
 //   - Each Target that gets a child also sends an output.Debug "<pid> <dest>
 //     spawned" Event and, after all its output, one output.Exit Event
 //     (pid, status, elapsed from first spawn to last reap, Attempt count).
