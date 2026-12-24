@@ -37,7 +37,7 @@ jobs:
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           install-only: true
-      - run: just tidy vet fmt lint
+      - run: just tidy vet fmt lint shellcheck
 
   test:
     name: Test (${{ matrix.os }})

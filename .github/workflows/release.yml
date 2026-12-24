@@ -21,22 +21,11 @@ jobs:
           go-version-file: go.mod
       # The annotated tag's message is the release notes. actions/checkout
       # fetches the tag as a lightweight ref, so re-fetch the tag object.
+      # The script fails the release for a lightweight tag or an empty message.
       - name: Read release notes from the tag message
         run: |
           git fetch --force origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
-          # A lightweight tag's %(contents) is its commit's message, so insist
-          # on an annotated tag.
-          if [ "$(git cat-file -t "refs/tags/${GITHUB_REF_NAME}")" != tag ]; then
-            echo "::error::tag ${GITHUB_REF_NAME} is not annotated; create it with git tag -a"
-            exit 1
-          fi
-          git tag -l --format='%(contents)' "${GITHUB_REF_NAME}" > "${RUNNER_TEMP}/release-notes.md"
-          cat "${RUNNER_TEMP}/release-notes.md"
-          # An empty message still yields one newline, so test for any text.
-          if ! grep -q '[^[:space:]]' "${RUNNER_TEMP}/release-notes.md"; then
-            echo "::error::tag ${GITHUB_REF_NAME} has no message; the release would have no notes"
-            exit 1
-          fi
+          scripts/release-notes.sh "${GITHUB_REF_NAME}" "${RUNNER_TEMP}/release-notes.md"
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: "~> v2"

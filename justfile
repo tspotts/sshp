@@ -38,6 +38,11 @@ lint:
     @command -v golangci-lint >/dev/null || { echo "golangci-lint not found: brew install golangci-lint (CI uses the version pinned in ci.yml)" >&2; exit 1; }
     golangci-lint run ./...
 
+[doc("shellcheck the scripts in scripts/")]
+shellcheck:
+    @command -v shellcheck >/dev/null || { echo "shellcheck not found: brew install shellcheck (ubuntu CI runners have it)" >&2; exit 1; }
+    shellcheck scripts/*.sh
+
 # The darwin-only files (SIGINFO) are not compiled by the ubuntu test, so
 # CI cross-compiles them.
 [doc("Cross-compile for darwin, arm64 and amd64")]
@@ -46,7 +51,7 @@ cross:
     GOOS=darwin GOARCH=amd64 go build ./...
 
 [doc("Everything CI's Lint and Test jobs run")]
-check: tidy vet fmt lint test cross
+check: tidy vet fmt lint shellcheck test cross
 
 # CI's flake job. The count is a parameter: just flake 50
 [doc("Repeat the concurrency and signal tests (default 20 times)")]

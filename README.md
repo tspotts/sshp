@@ -77,7 +77,7 @@ The deliberate departures from sshp v1.1.5, and the additions. Anything not list
 
 ## Development
 
-The repository has a `justfile` of the commands, and CI runs those same recipes, so local runs and CI cannot drift apart. Install [just](https://github.com/casey/just) with `brew install just`, then `just --list` shows the recipes and `just check` runs what CI's Lint and Test jobs do (tidy, vet, gofmt, golangci-lint, the tests with the race detector, and the darwin cross-compile). `just release-check` validates the release config with a snapshot build and publishes nothing; see [docs/releasing.md](docs/releasing.md).
+The repository has a `justfile` of the commands, and CI runs those same recipes, so local runs and CI cannot drift apart. Install [just](https://github.com/casey/just) with `brew install just`, then `just --list` shows the recipes and `just check` runs what CI's Lint and Test jobs do (tidy, vet, gofmt, golangci-lint, shellcheck, the tests with the race detector, and the darwin cross-compile). `just release-check` validates the release config with a snapshot build and publishes nothing; see [docs/releasing.md](docs/releasing.md).
 
 ## Licence
 

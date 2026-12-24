@@ -68,23 +68,24 @@ func TestGoreleaserConfig(t *testing.T) {
 }
 
 // TestReleaseNotesComeFromTheTagMessage: goreleaser's generated changelog is
-// off; the annotated tag's message is the release notes, and a tag without one
-// fails the release instead of publishing an empty body.
+// off; the annotated tag's message is the release notes, read by
+// scripts/release-notes.sh (tested in release_notes_test.go), and a tag without
+// one fails the release instead of publishing an empty body.
 func TestReleaseNotesComeFromTheTagMessage(t *testing.T) {
 	c := code(read(t, ".goreleaser.yaml"))
 	requireAll(t, ".goreleaser.yaml", c, "changelog:", "disable: true")
 	w := code(read(t, ".github", "workflows", "release.yml"))
 	requireAll(t, "release.yml", w,
-		"%(contents)",
+		`scripts/release-notes.sh "${GITHUB_REF_NAME}" "${RUNNER_TEMP}/release-notes.md"`,
 		"--release-notes=${{ runner.temp }}/release-notes.md",
 		"gh release edit",
 		"--notes-file",
-		"has no message",
-		"cat-file -t",
-		"is not annotated",
-		"grep -q '[^[:space:]]'",
 	)
-	if strings.Index(w, "%(contents)") > strings.Index(w, "goreleaser/goreleaser-action") {
+	// The logic lives in the script, where it is tested; an inline copy would drift.
+	if strings.Contains(w, "%(contents)") {
+		t.Error("release.yml reads the tag message itself; it must call scripts/release-notes.sh")
+	}
+	if strings.Index(w, "scripts/release-notes.sh") > strings.Index(w, "goreleaser/goreleaser-action") {
 		t.Error("release.yml must read the tag message before goreleaser runs")
 	}
 }
@@ -176,7 +177,7 @@ func TestCIRunsOnlyJustRecipes(t *testing.T) {
 	recipes := justRecipes(read(t, "justfile"))
 	// What CI needs from the justfile; a rename here would break CI silently
 	// until the next push.
-	for _, want := range []string{"tidy", "vet", "fmt", "lint", "test", "cross", "flake", "release-check"} {
+	for _, want := range []string{"tidy", "vet", "fmt", "lint", "shellcheck", "test", "cross", "flake", "release-check"} {
 		if !recipes[want] {
 			t.Errorf("justfile lacks the recipe %q that ci.yml calls", want)
 		}
