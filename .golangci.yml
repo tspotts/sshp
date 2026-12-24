@@ -1,0 +1,28 @@
+version: "2"
+
+linters:
+  # Defaults (errcheck, govet, ineffassign, staticcheck, unused) plus a few
+  # cheap, low-noise additions.
+  default: standard
+  enable:
+    - misspell
+    - unconvert
+  settings:
+    errcheck:
+      # Best-effort writes and cleanups with no useful error handler: output
+      # writes to stdout/stderr and buffered writers, and deferred
+      # Close/RemoveAll on read-only files and temp dirs.
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - (*bufio.Writer).Write
+        - (*bufio.Writer).WriteByte
+        - (*bufio.Writer).WriteString
+        - (*bufio.Writer).Flush
+        - (*os.File).Close
+        - os.RemoveAll
+
+formatters:
+  enable:
+    - gofmt

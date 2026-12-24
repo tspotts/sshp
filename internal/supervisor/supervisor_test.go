@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/tspotts/sshp/internal/hosts"
+	"github.com/tspotts/sshp/internal/output"
 	"github.com/tspotts/sshp/internal/supervisor"
 	"github.com/tspotts/sshp/internal/testutil"
 	"github.com/tspotts/sshp/internal/testutil/fakessh"
@@ -357,3 +360,76 @@ func TestStdoutWriteErrorIsARunError(t *testing.T) {
 type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+func TestExitLinesReportEachTargetsStatus(t *testing.T) {
+	h := newHarness(t, fakessh.Scenario{
+		"ok":  {{fakessh.Stdout("fine")}},
+		"bad": {{fakessh.Exit(7)}},
+	}, 1, "ok", "bad")
+	h.opts.Output.ExitCodes = true
+	if _, err := h.run(t); err != nil {
+		t.Fatal(err)
+	}
+	// -m 1 makes the order deterministic; the elapsed time is not.
+	got := regexp.MustCompile(`\(\d+ ms\)`).ReplaceAllString(h.stdout.String(), "(T ms)")
+	if want := "[ok] fine\n[ok] exited: 0 (T ms)\n[bad] exited: 7 (T ms)\n"; got != want {
+		t.Errorf("stdout %q, want %q", got, want)
+	}
+}
+
+func TestExitLineIsNotShownWhenTheChildNeverStarted(t *testing.T) {
+	h := newHarness(t, fakessh.Scenario{"h": {{}}}, 1, "h")
+	h.opts.Output.ExitCodes = true
+	prog := filepath.Join(t.TempDir(), "ssh")
+	if err := os.WriteFile(prog, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.opts.Program = prog
+	s, err := supervisor.New(h.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Found by New, but not runnable by the time it is spawned.
+	if err := os.Chmod(prog, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Run()
+	if err != nil || res.Failed != 1 {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+	if h.stdout.Len() != 0 {
+		t.Errorf("stdout %q: a spawn failure has no exit status to show", h.stdout.String())
+	}
+	if !strings.Contains(h.stderr.String(), "[h] failed to start") {
+		t.Errorf("stderr %q", h.stderr.String())
+	}
+}
+
+func TestDebugLinesCarryTheRealPid(t *testing.T) {
+	h := newHarness(t, fakessh.Scenario{"h": {{fakessh.Exit(0)}}}, 1, "h")
+	h.opts.Output.Debug = true
+	if _, err := h.run(t); err != nil {
+		t.Fatal(err)
+	}
+	pids := h.State.Pids()
+	if len(pids) != 1 {
+		t.Fatalf("pids %v", pids)
+	}
+	pid := strconv.Itoa(pids[0])
+	got := regexp.MustCompile(`\(\d+ ms\)`).ReplaceAllString(h.stderr.String(), "(T ms)")
+	want := "[sshp] " + pid + " h spawned\n[sshp] " + pid + " h exited: 0 (T ms)\n"
+	if got != want {
+		t.Errorf("stderr %q, want %q", got, want)
+	}
+}
+
+func TestOutputOptionsApplyToChildOutput(t *testing.T) {
+	h := newHarness(t, fakessh.Scenario{"h": {{fakessh.Stdout("hi")}}}, 1, "h")
+	h.opts.Output = output.Options{Anonymous: true, Stdout: output.NewPainter(true)}
+	if _, err := h.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if want := "\x1b[0;32mhi\n\x1b[0m"; h.stdout.String() != want {
+		t.Errorf("stdout %q, want %q", h.stdout.String(), want)
+	}
+}

@@ -52,6 +52,10 @@
 //     childExitCode in status.go).
 //   - A spawn failure is a Target failure: a Message "failed to start <prog>:
 //     <err>" on stderr, TargetResult.Err set, ExitCode -1.
+//   - Each Target that gets a child also sends an output.Debug "<pid> <dest>
+//     spawned" Event and, after all its output, one output.Exit Event
+//     (pid, status, elapsed from first spawn to last reap, Attempt count).
+//     The printer shows them only for -d and -e. Spawn failures send no Exit.
 //   - Result.PeakRunning is the most Slots ever in use at once. Tests assert
 //     the -m cap with it in addition to the gates.
 //   - A printer write error is returned from Run (after the Run completes) and
@@ -94,6 +98,10 @@ type Options struct {
 	MaxJobs int
 
 	Stdout, Stderr io.Writer
+	// Output is how the printer presents the Run (colour, -a, -s, -e, -d).
+	// The zero value is plain line mode. The supervisor always emits the
+	// exit and spawn Events; the printer decides whether to show them.
+	Output output.Options
 	// Env is the environment of the children; nil inherits sshp's.
 	Env []string
 	// WaitDelay bounds how long the output of an exited child may take to
@@ -109,6 +117,13 @@ const DefaultWaitDelay = 2 * time.Second
 // Argv returns the arguments for ssh to run Options.Command on dest:
 // [-o...] [-q] [-i] [-l] [-p] dest command...
 func Argv(o Options, dest string) []string {
+	argv := append(BaseArgv(o), dest)
+	return append(argv, o.Command...)
+}
+
+// BaseArgv is Argv without the Target and the command: the part that is the
+// same for every Target. -d prints it.
+func BaseArgv(o Options) []string {
 	var argv []string
 	for _, opt := range o.SSHOptions {
 		argv = append(argv, "-o", opt)
@@ -125,8 +140,7 @@ func Argv(o Options, dest string) []string {
 	if o.Port != "" {
 		argv = append(argv, "-p", o.Port)
 	}
-	argv = append(argv, dest)
-	return append(argv, o.Command...)
+	return argv
 }
 
 // TargetResult is what happened to one Target.
@@ -179,7 +193,7 @@ func New(o Options) (*Supervisor, error) {
 func (s *Supervisor) Run() (Result, error) {
 	events := make(chan output.Event, 256)
 	printed := make(chan error, 1)
-	go func() { printed <- output.NewPrinter(s.opts.Stdout, s.opts.Stderr).Run(events) }()
+	go func() { printed <- output.NewPrinter(s.opts.Stdout, s.opts.Stderr, s.opts.Output).Run(events) }()
 
 	results := make([]TargetResult, len(s.opts.Targets))
 	queue := make(chan int, len(s.opts.Targets))
@@ -223,7 +237,8 @@ type Attempt struct {
 
 // attemptResult is how an Attempt ended.
 type attemptResult struct {
-	exitCode int   // -1 for a signal death or a spawn failure
+	exitCode int   // 128+signal for a signal death, -1 for a spawn failure
+	pid      int   // the child's pid, 0 if it never started
 	err      error // spawn failure
 }
 
@@ -240,7 +255,14 @@ func (s *Supervisor) runTarget(t hosts.Target, events chan<- output.Event) Targe
 	}
 
 	a := Attempt{Target: t, Number: 1}
+	began := time.Now()
 	r := s.runAttempt(a, events)
+	if r.pid != 0 && r.err == nil {
+		// One exit report per Target, after all its output, for -e and -d.
+		// Elapsed spans the Target's whole life, so with retries it will
+		// include the delays between Attempts.
+		events <- output.Exit(t.Label, r.pid, r.exitCode, time.Since(began), a.Number)
+	}
 	return TargetResult{Started: true, Attempts: a.Number, ExitCode: r.exitCode, Err: r.err}
 }
 
@@ -258,13 +280,17 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 		events <- output.Message(a.Target.Label, fmt.Sprintf("failed to start %s: %v", s.opts.Program, err))
 		return attemptResult{exitCode: -1, err: err}
 	}
+	pid := cmd.Process.Pid
+	events <- output.Debug(fmt.Sprintf("%d %s spawned", pid, a.Target.Dest))
 	err := cmd.Wait()
 	stdout.close()
 	stderr.close()
 	if !stdout.drained() || !stderr.drained() {
 		events <- output.Message(a.Target.Label, abandonedMessage(s.waitDelay()))
 	}
-	return waitOutcome(cmd, err)
+	res := waitOutcome(cmd, err)
+	res.pid = pid
+	return res
 }
 
 // abandonedMessage is the stderr warning for a drain that gave up: ssh has

@@ -33,7 +33,7 @@ func feed(events ...output.Event) <-chan output.Event {
 
 func TestLineModePrefixesLabelAndSplitsStreams(t *testing.T) {
 	var out, errOut recorder
-	p := output.NewPrinter(&out, &errOut)
+	p := output.NewPrinter(&out, &errOut, output.Options{})
 	err := p.Run(feed(
 		output.Line("h1", output.Stdout, "hello"),
 		output.Line("h2", output.Stderr, "oops"),
@@ -55,7 +55,7 @@ func TestEachLineIsOneWrite(t *testing.T) {
 	// One Write per line is what makes output flush per line when stdout is
 	// a pipe, and keeps a line whole.
 	var out, errOut recorder
-	err := output.NewPrinter(&out, &errOut).Run(feed(
+	err := output.NewPrinter(&out, &errOut, output.Options{}).Run(feed(
 		output.Line("a", output.Stdout, "1"),
 		output.Line("b", output.Stdout, "2"),
 	))
@@ -69,7 +69,7 @@ func TestEachLineIsOneWrite(t *testing.T) {
 
 func TestLinesKeepCarriageReturnsAndUTF8(t *testing.T) {
 	var out, errOut recorder
-	_ = output.NewPrinter(&out, &errOut).Run(feed(output.Line("h", output.Stdout, "caf\u00e9 \u2603\r")))
+	_ = output.NewPrinter(&out, &errOut, output.Options{}).Run(feed(output.Line("h", output.Stdout, "caf\u00e9 \u2603\r")))
 	if got := strings.Join(out.writes, ""); got != "[h] caf\u00e9 \u2603\r\n" {
 		t.Errorf("stdout %q", got)
 	}
@@ -81,7 +81,7 @@ func TestWriteErrorIsReportedAndEventsKeepBeingConsumed(t *testing.T) {
 	var errOut recorder
 	ch := make(chan output.Event) // unbuffered: senders block unless Run keeps draining
 	done := make(chan error, 1)
-	go func() { done <- output.NewPrinter(out, &errOut).Run(ch) }()
+	go func() { done <- output.NewPrinter(out, &errOut, output.Options{}).Run(ch) }()
 	for i := 0; i < 5; i++ {
 		ch <- output.Line("h", output.Stdout, "x")
 	}
