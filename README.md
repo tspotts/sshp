@@ -51,7 +51,7 @@ The deliberate departures from sshp v1.1.5, and the additions. Anything not list
 
 ### Changed
 
-- **`BatchMode=yes` by default.** sshp adds `-o BatchMode=yes` after your own `-o` options. `ssh` keeps the first value it sees for an option, so your own `-o BatchMode=...` wins. Prompts for passwords and host keys therefore fail at once instead of fighting over the terminal. To be prompted, run one host at a time: `-o BatchMode=no -m 1`. Children also read stdin from `/dev/null`.
+- **`BatchMode=yes` by default.** sshp adds `-o BatchMode=yes` after your own `-o` options. `ssh` keeps the first value it sees for an option, so your own `-o BatchMode=...` wins. Prompts for passwords and host keys therefore fail at once instead of fighting over the terminal. To be prompted, run one Target at a time: `-o BatchMode=no -m 1`. Children also read stdin from `/dev/null`.
 - **No silent truncation.** Upstream cut lines at `--max-line-length` and join-mode output at a fixed size without saying so. `--max-line-length` is gone: lines print whole. In join mode each Target's output (stdout and stderr merged, in the order written) is kept up to `--max-output-length` bytes, 1048576 (1 MiB) by default. Past that the output ends with a `[truncated]` line, and Targets are still grouped by a SHA-256 of the full output, so a difference beyond the cap still yields separate groups.
 - **Line mode flushes every line**, even when stdout is a pipe. Upstream block-buffered there.
 - **Fewer fixed limits.** `-i` may be repeated and there is no 256-argument cap. A hosts line may be any length, so a long comment is no longer an error.

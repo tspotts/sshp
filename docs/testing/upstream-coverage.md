@@ -19,7 +19,7 @@ is a subtest.
 
 | Upstream scenario | Test |
 |---|---|
-| `-v` prints the version, exit 0 | `cli.TestVersion`, `cmd/sshp.TestVersion` |
+| `-v` prints the version, exit 0 | `cli.TestVersion`, `cmd/sshp.TestVersion`, `cmd/sshp.TestResolveVersion` (stamped, else build info, else `dev`), `cmd/sshp.TestVersionIsStamped` |
 | `-h` prints usage, exit 0 (deviation: `-h` wins over every other validation error) | `cli.TestHelpWins`, `cli.TestHelpIsNotTakenFromValuesOrCommand`, `cmd/sshp.TestHelpPrintsUsageAndExitsZero`, `cli.TestUsageMentionsEveryFlag` |
 | no arguments: exit 2 | `cli.TestUsageErrors/no_command`, `cmd/sshp.TestUsageErrorExitsTwoWithMessageOnStderr` |
 | hosts file missing, a directory, empty | `cli.TestUsageErrors/{hosts_file_missing,hosts_file_is_a_directory,empty_hosts}`, `hosts.TestParseEmptyList`, `hosts.TestParseReadError` |
@@ -148,3 +148,6 @@ is a subtest.
 - Tests wait with gates and `testutil.WaitFor`, never fixed sleeps.
 - CI repeats the concurrency and signal tests as a flake check:
   `go test -race -count=20 -run 'TestConcurrency|TestSignal' ./...`.
+- CI runs on ubuntu only until the first release; macOS jobs are off because
+  its runners are scarce. A darwin cross-compile step keeps the macOS-only
+  files building, but nothing runs the tests on macOS yet.
