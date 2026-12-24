@@ -1,0 +1,156 @@
+// Package readme checks README.md against the tree and against `sshp -h`, so
+// the Differences-from-upstream section cannot drift from what the binary
+// says. It reads the README and the usage text; it does not build or run sshp.
+package readme
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/tspotts/sshp/internal/cli"
+	"github.com/tspotts/sshp/internal/supervisor"
+)
+
+const repoURL = "https://github.com/tspotts/sshp/blob/main/"
+
+func readme(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// TestREADMELinksResolve: every relative link, and every absolute link into
+// this repo's main branch, names a file that exists in the tree.
+func TestREADMELinksResolve(t *testing.T) {
+	links := regexp.MustCompile(`\]\(([^)\s]+)\)`).FindAllStringSubmatch(readme(t), -1)
+	if len(links) == 0 {
+		t.Fatal("README has no links")
+	}
+	for _, m := range links {
+		target := m[1]
+		switch {
+		case strings.HasPrefix(target, "#"):
+			continue
+		case strings.HasPrefix(target, repoURL):
+			target = strings.TrimPrefix(target, repoURL)
+		case strings.Contains(target, "://"):
+			continue // external: not checked offline
+		}
+		target, _, _ = strings.Cut(target, "#")
+		if _, err := os.Stat(filepath.Join("..", "..", target)); err != nil {
+			t.Errorf("link %q does not resolve in the tree: %v", m[1], err)
+		}
+	}
+}
+
+// TestREADMERequiredLinks: the pieces the ticket asks for are linked.
+func TestREADMERequiredLinks(t *testing.T) {
+	r := readme(t)
+	if !strings.HasPrefix(r, "# sshp") {
+		t.Error("README must start with the title")
+	}
+	for _, want := range []string{
+		"A Go rewrite of [sshp](https://github.com/bahamas10/sshp) by Dave Eddy",
+		"GLOSSARY.md",
+		"docs/adr/0001-shell-out-to-system-ssh.md",
+		"docs/adr/0002-children-share-sshp-process-group.md",
+		"(LICENSE)",
+		"(NOTICE)",
+		"brew install tspotts/sshp/sshp",
+		"go install github.com/tspotts/sshp/cmd/sshp@latest",
+		"GitHub Releases",
+		"## Differences from upstream",
+	} {
+		if !strings.Contains(r, want) {
+			t.Errorf("README lacks %q", want)
+		}
+	}
+	if i := strings.Index(r, "A Go rewrite of"); i < 0 || i > 40 {
+		t.Error("the upstream credit must open the README")
+	}
+}
+
+// TestREADMEFlagsExistInHelp: every option the README names in code spans is
+// one that `sshp -h` documents.
+func TestREADMEFlagsExistInHelp(t *testing.T) {
+	r := readme(t)
+	// Only code spans, so prose such as "ssh -o" in a shell example is
+	// judged by what sshp itself accepts.
+	long := regexp.MustCompile("`(--[a-z][a-z-]+)[ =`]").FindAllStringSubmatch(r, -1)
+	if len(long) == 0 {
+		t.Fatal("README names no long options")
+	}
+	removed := map[string]bool{"--max-line-length": true} // named only to say it is gone
+	for _, m := range long {
+		if removed[m[1]] {
+			if strings.Contains(cli.Usage, m[1]) {
+				t.Errorf("README says %s is gone, but -h still documents it", m[1])
+			}
+			continue
+		}
+		if !strings.Contains(cli.Usage, m[1]) {
+			t.Errorf("README names %s, which -h does not document", m[1])
+		}
+	}
+	short := regexp.MustCompile("`(-[a-zA-Z])[ `]").FindAllStringSubmatch(r, -1)
+	for _, m := range short {
+		if !strings.Contains(cli.Usage, "  "+m[1]+",") && !strings.Contains(cli.Usage, "  "+m[1]+" ") {
+			t.Errorf("README names %s, which -h does not document", m[1])
+		}
+	}
+}
+
+// TestREADMEMatchesHelp: strings the Differences section quotes from the
+// behaviour must read the same in -h, so a change to one is caught in the
+// other.
+func TestREADMEMatchesHelp(t *testing.T) {
+	r := readme(t)
+	for _, s := range []string{
+		"BatchMode=yes",
+		"-o BatchMode=no -m 1",
+		"1048576",
+		"retrying (2/3): ssh exited 255",
+		"skipped 2 targets: web3, web4",
+		"NO_COLOR",
+		"SIGTERM",
+		"SIGKILL",
+		"3s",
+		"255",
+	} {
+		if !strings.Contains(cli.Usage, s) {
+			t.Fatalf("test is stale: -h no longer contains %q", s)
+		}
+		if !strings.Contains(r, s) {
+			t.Errorf("README does not mention %q, which -h does", s)
+		}
+	}
+}
+
+// TestREADMEExitCodes: the exit status table agrees with the supervisor.
+func TestREADMEExitCodes(t *testing.T) {
+	r := readme(t)
+	for _, code := range []int{
+		supervisor.ExitOK, supervisor.ExitTargetFail, supervisor.ExitUsage,
+		supervisor.ExitInternal, supervisor.ExitInterrupted,
+	} {
+		if row := fmt.Sprintf("| %d |", code); !strings.Contains(r, row) {
+			t.Errorf("README exit status table lacks a row starting %q", row)
+		}
+	}
+}
+
+// TestREADMESaysNoReleaseYet: install must not claim a release exists until
+// one is tagged (ticket #22 builds the pipeline; the first tag is the
+// maintainer's).
+func TestREADMESaysNoReleaseYet(t *testing.T) {
+	if !strings.Contains(readme(t), "No release has been tagged yet") {
+		t.Error("README must say plainly that no release has been tagged yet")
+	}
+}
