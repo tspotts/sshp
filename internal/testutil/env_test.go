@@ -55,8 +55,8 @@ func TestLeakCheckFailsAndKillsAnyRecordedPidStillAlive(t *testing.T) {
 		t.Fatal(err)
 	}
 	exited := make(chan struct{})
-	go func() { stray.Wait(); close(exited) }()
-	t.Cleanup(func() { stray.Process.Kill() })
+	go func() { _ = stray.Wait(); close(exited) }() // the error is the kill signal, expected
+	t.Cleanup(func() { _ = stray.Process.Kill() })  // already dead is fine
 	recordPid(t, env, "h.1", stray.Process.Pid)
 
 	rec.runCleanups()

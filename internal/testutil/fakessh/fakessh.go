@@ -311,7 +311,7 @@ func (r *runner) closeOutput() {
 	r.flush()
 	for _, w := range []io.Writer{r.rawStdout, r.rawStderr} {
 		if c, ok := w.(io.Closer); ok {
-			c.Close()
+			_ = c.Close() // best effort: the process is about to exit
 		}
 	}
 	r.stdout = bufio.NewWriter(io.Discard)

@@ -55,7 +55,9 @@ func (w *lineWriter) ReadFrom(r io.Reader) (int64, error) {
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {
-			w.Write(buf[:n])
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return total, werr // Write never fails today; propagate if it ever does
+			}
 			total += int64(n)
 		}
 		if err == io.EOF {
