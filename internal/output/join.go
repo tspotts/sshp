@@ -98,16 +98,24 @@ func newJoinTarget(label string) *joinTarget {
 }
 
 // add appends one line, and its newline, to the stream.
-func (t *joinTarget) add(line string, max int) {
+func (t *joinTarget) add(line string, partial bool, max int) {
+	end := 1 // the newline that ends a line, but not a piece of one
+	if partial {
+		end = 0
+	}
 	t.sum.Write([]byte(line)) // a hash.Hash never returns an error
-	t.sum.Write([]byte{'\n'})
+	if !partial {
+		t.sum.Write([]byte{'\n'})
+	}
 	if t.truncated {
 		return
 	}
 	room := max - len(t.buf)
-	if len(line)+1 <= room {
+	if len(line)+end <= room {
 		t.buf = append(t.buf, line...)
-		t.buf = append(t.buf, '\n')
+		if !partial {
+			t.buf = append(t.buf, '\n')
+		}
 		return
 	}
 	// The line does not fit whole: keep what does, and mark the rest.
@@ -190,7 +198,7 @@ func (s *joinState) observe(e Event) bool {
 		if t.state == Unstarted {
 			t.state = InFlight
 		}
-		t.add(e.Text, s.max)
+		t.add(e.Text, e.Partial, s.max)
 	case KindAttempt:
 		// A retry: only the final Attempt's output is kept.
 		t.state = InFlight

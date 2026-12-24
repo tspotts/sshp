@@ -18,9 +18,17 @@ type lineWriter struct {
 	target int // index of the Target, for output.Event.Target
 	stream output.Stream
 	send   func(output.Event) // hands an Event to the printer; see Supervisor.put
+	// discard drops the stream unread (-s: the printer would drop its lines).
+	discard bool
+	// chunk, when positive, makes a line longer than it leave in Partial
+	// pieces of about that size instead of waiting in buf for its newline, so
+	// that a stream without newlines costs bounded memory. Join mode sets it:
+	// it holds a capped prefix and a hash, never the line.
+	chunk int
 
 	mu     sync.Mutex
 	buf    []byte // the incomplete line so far
+	inLine bool   // a Partial piece of the current line has been sent
 	eof    bool   // the stream reached end of file: it was drained
 	closed bool
 }
@@ -29,17 +37,22 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	n := len(p)
-	if w.closed {
+	if w.closed || w.discard {
 		return n, nil
 	}
 	for len(p) > 0 {
 		i := bytes.IndexByte(p, '\n')
 		if i < 0 {
 			w.buf = append(w.buf, p...)
+			if w.chunk > 0 && len(w.buf) >= w.chunk {
+				w.emitPiece(w.buf)
+				w.buf = w.buf[:0]
+			}
 			break
 		}
-		w.emit(append(w.buf, p[:i]...))
+		w.emit(append(w.buf, p[:i]...), false)
 		w.buf = w.buf[:0]
+		w.inLine = false
 		p = p[i+1:]
 	}
 	return n, nil
@@ -84,8 +97,8 @@ func (w *lineWriter) drained() bool {
 func (w *lineWriter) close() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if len(w.buf) > 0 {
-		w.emit(w.buf)
+	if len(w.buf) > 0 || w.inLine {
+		w.emit(w.buf, false) // completes the line, even when only pieces of it were sent
 		w.buf = nil
 	}
 	w.closed = true
@@ -93,6 +106,14 @@ func (w *lineWriter) close() {
 
 // emit sends one line. The caller holds w.mu, which also orders emits with
 // close.
-func (w *lineWriter) emit(line []byte) {
-	w.send(output.Line(w.label, w.stream, string(line)).ForTarget(w.target))
+func (w *lineWriter) emit(line []byte, partial bool) {
+	e := output.Line(w.label, w.stream, string(line)).ForTarget(w.target)
+	e.Partial = partial
+	w.send(e)
+}
+
+// emitPiece sends the start of an unfinished line.
+func (w *lineWriter) emitPiece(piece []byte) {
+	w.inLine = true
+	w.emit(piece, true)
 }

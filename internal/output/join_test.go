@@ -250,3 +250,27 @@ func TestAttemptStartIsInvisibleOutsideJoinMode(t *testing.T) {
 		}
 	}
 }
+
+func TestJoinPiecesOfALineAreTheSameStreamAsTheWholeLine(t *testing.T) {
+	// A line sent in Partial pieces and completed by a final one groups with
+	// the same line sent whole, and the pieces add no newline of their own.
+	piece := func(text string) output.Event { e := output.Line("x", output.Stdout, text); e.Partial = true; return e }
+	whole := output.Line("x", output.Stdout, "abcdef")
+	stdout, _ := joinRun(t, 100, []string{"a", "b"}, map[int][]output.Event{
+		0: {piece("abc"), piece("de"), output.Line("x", output.Stdout, "f")},
+		1: {whole},
+	})
+	if want := "hosts (2/2): a b\nabcdef\n"; !strings.Contains(stdout, want) {
+		t.Errorf("stdout %q lacks one group %q", stdout, want)
+	}
+}
+
+func TestJoinPiecesCountAgainstTheCap(t *testing.T) {
+	piece := func(text string) output.Event { e := output.Line("x", output.Stdout, text); e.Partial = true; return e }
+	stdout, _ := joinRun(t, 4, []string{"a"}, map[int][]output.Event{
+		0: {piece("abc"), piece("def"), output.Line("x", output.Stdout, "")},
+	})
+	if !strings.Contains(stdout, "abcd\n[truncated]") {
+		t.Errorf("stdout %q, want the first 4 bytes and the marker", stdout)
+	}
+}

@@ -122,6 +122,10 @@ import (
 // cannot be found.
 var ErrProgramNotFound = errors.New("program not found")
 
+// joinChunk is how much of a line without a newline join mode lets build up
+// before it is passed on in pieces.
+const joinChunk = 64 << 10
+
 // Rand is the source of randomness for jitter. *rand.Rand (math/rand/v2)
 // satisfies it.
 type Rand interface {
@@ -296,11 +300,14 @@ type Supervisor struct {
 	// interrupted is set when a shutdown has begun.
 	interrupted atomic.Bool
 
-	track  tracker           // progress, for Status (progress.go)
-	emit   sync.Mutex        // guards events
-	events chan output.Event // the printer's input while Run is in progress, else nil
-	ran    bool              // Run has started the printer (guarded by emit)
-	early  []output.Event    // Events sent before Run started (guarded by emit)
+	track         tracker           // progress, for Status (progress.go)
+	emit          sync.Mutex        // guards events
+	events        chan output.Event // the printer's input while Run is in progress, else nil
+	ran           bool              // Run has started the printer (guarded by emit)
+	notices       sync.WaitGroup    // Interrupted notices still being delivered; see begin
+	noticeMu      sync.Mutex
+	noticesClosed bool           // Run has stopped waiting for notices (guarded by noticeMu)
+	early         []output.Event // Events sent before Run started (guarded by emit)
 }
 
 // New validates o and resolves its program with exec.LookPath.
@@ -377,6 +384,7 @@ func (s *Supervisor) Run() (Result, error) {
 		}()
 	}
 	wg.Wait()
+	s.awaitNotices()
 	s.reportSkipped(results, events)
 	s.emit.Lock() // no Status may send once the channel is closed
 	s.events = nil
@@ -463,7 +471,11 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 	send := func(e output.Event) { s.put(events, e) }
 	stdout := &lineWriter{label: a.Target.Label, target: a.Index, stream: output.Stdout, send: send}
 	stderr := &lineWriter{label: a.Target.Label, target: a.Index, stream: output.Stderr, send: send}
+	if s.opts.Output.Silent {
+		stdout.discard, stderr.discard = true, true
+	}
 	if s.opts.Output.Join != nil {
+		stdout.chunk, stderr.chunk = joinChunk, joinChunk
 		// Join mode wants one stream per Target in the order the child wrote
 		// it. os/exec gives both of a child's streams one pipe, and one
 		// goroutine, when they are the same writer.
@@ -481,7 +493,6 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 		return attemptResult{exitCode: -1, err: err}
 	}
 	pid := cmd.Process.Pid
-	s.put(events, output.Debug(fmt.Sprintf("%d %s spawned", pid, a.Target.Arg)))
 
 	// Wait in the background so the deadline can be selected against it. exited
 	// is closed once the process is gone and its output drained; err is
@@ -490,25 +501,48 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 	exited := make(chan struct{})
 	go func() { err = cmd.Wait(); close(exited) }()
 
-	timedOut, abandoned := false, false
+	// The deadline and shutdown are watched from their own goroutine, started
+	// before anything is sent to the printer: a full queue blocks a send, and a
+	// child must not run past its deadline, or miss the SIGTERM of a shutdown,
+	// because the printer is stalled. timedOut, abandoned and late are written
+	// by the monitor and read after monitored is closed.
 	var deadline <-chan time.Time
 	if s.opts.Timeout > 0 {
 		t := s.clock.NewTimer(s.opts.Timeout)
 		defer t.Stop()
 		deadline = t.C()
 	}
-	select {
-	case <-exited:
-	case <-deadline:
+	timedOut, abandoned := false, false
+	var late *output.Event // the timeout notice, if it could not be sent at once
+	monitored := make(chan struct{})
+	go func() {
+		defer close(monitored)
 		select {
-		case <-exited: // it finished as the deadline passed: not a timeout
-		default:
-			timedOut = true
-			s.put(events, output.Message(a.Target.Label, "timed out after "+shortDuration(s.opts.Timeout)))
-			abandoned = s.terminate(cmd.Process, exited)
+		case <-exited:
+		case <-deadline:
+			select {
+			case <-exited: // it finished as the deadline passed: not a timeout
+			default:
+				timedOut = true
+				// Before the child is terminated when the queue has room,
+				// so the notice precedes what the child writes while it
+				// dies; otherwise Run sends it once the child is gone.
+				e := output.Message(a.Target.Label, "timed out after "+shortDuration(s.opts.Timeout))
+				select {
+				case events <- e:
+				default:
+					late = &e
+				}
+				abandoned = s.terminate(cmd.Process, exited)
+			}
+		case <-s.stop:
+			abandoned = s.terminate(cmd.Process, exited) // shutdown: see shutdown.go
 		}
-	case <-s.stop:
-		abandoned = s.terminate(cmd.Process, exited) // shutdown: see shutdown.go
+	}()
+	s.put(events, output.Debug(fmt.Sprintf("%d %s spawned", pid, a.Target.Arg)))
+	<-monitored
+	if late != nil {
+		s.put(events, *late)
 	}
 	stdout.close()
 	stderr.close()

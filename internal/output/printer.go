@@ -109,6 +109,11 @@ type Event struct {
 	Label  string
 	Stream Stream // KindLine only
 	Text   string // the line without its newline, or the message
+	// Partial (KindLine only) says the line goes on in the next Event of the
+	// Target: a piece of an over-long line, with no newline after it. Only join
+	// mode, which never needs a whole line, is sent pieces; it is how a stream
+	// with no newlines is held and hashed in bounded chunks.
+	Partial bool
 	// Target is the Target's index in the Run's Targets. Join mode keys on it
 	// (Labels need not be unique); line mode ignores it.
 	Target int

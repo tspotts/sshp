@@ -119,6 +119,18 @@ func (s *Supervisor) Force() {
 	s.forceOnce.Do(func() { close(s.force) })
 }
 
+// Forced reports whether Force has been called. After it the printer may be
+// parked in a write that never returns, so a caller must not write to the same
+// streams itself.
+func (s *Supervisor) Forced() bool {
+	select {
+	case <-s.force:
+		return true
+	default:
+		return false
+	}
+}
+
 // begin starts the shutdown, once. notice, if not nil, makes the Interrupted
 // Event: it is given the number of children running and returns the text of
 // the notice, which may be empty (then nothing is sent).
@@ -133,18 +145,52 @@ func (s *Supervisor) Force() {
 func (s *Supervisor) begin(notice func(running int) string) {
 	s.shutdown.Do(func() {
 		running := int(s.children.Load())
+		// Run waits for a notice that is still being delivered before it
+		// closes the Event channel, or the notice (and, in join mode, the
+		// Interrupted marker the printer needs for its summary) could be lost
+		// to a Run that finished first. The wait is registered before halt so
+		// that no Slot can finish, and Run proceed, without it.
+		pending := s.noticePending()
 		s.interrupted.Store(true)
 		s.closeQueue()
 		s.halt()
+		delivered := func() {
+			if pending {
+				s.notices.Done()
+			}
+		}
 		if notice != nil {
 			if text := notice(running); text != "" {
 				e := output.Interrupted(text)
 				if !s.sendNow(e) {
-					go s.send(e)
+					go func() { defer delivered(); s.send(e) }()
+					return
 				}
 			}
 		}
+		delivered()
 	})
+}
+
+// noticePending registers an Interrupted notice that Run must wait for, and
+// reports whether it was registered: it is not once Run has stopped waiting.
+func (s *Supervisor) noticePending() bool {
+	s.noticeMu.Lock()
+	defer s.noticeMu.Unlock()
+	if s.noticesClosed {
+		return false
+	}
+	s.notices.Add(1)
+	return true
+}
+
+// awaitNotices makes Run wait for the notices being delivered. A delivery
+// blocked on a stalled printer ends at Force, like every put.
+func (s *Supervisor) awaitNotices() {
+	s.noticeMu.Lock()
+	s.noticesClosed = true
+	s.noticeMu.Unlock()
+	s.notices.Wait()
 }
 
 // stopping reports whether a shutdown has begun (halt has been called).
