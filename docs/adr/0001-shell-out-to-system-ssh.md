@@ -8,7 +8,7 @@ sshp-go runs each host's command by spawning the system `ssh` binary via `os/exe
 
 ## Considered Options
 
-- **Native `golang.org/x/crypto/ssh`**: no runtime dependency on `ssh`, real per-host timeouts and cancellation, in-process multiplexing. Rejected because the missing OpenSSH behavior above is a large, ongoing reimplementation cost. See the [native Go SSH research](../research/native-go-ssh.md).
+- **Native `golang.org/x/crypto/ssh`**: no runtime dependency on `ssh`, real per-host timeouts and cancellation, in-process multiplexing. Rejected because the missing OpenSSH behavior above is a large, ongoing reimplementation cost. The findings are in the [native Go SSH research issue (#2)](https://github.com/tspotts/sshp/issues/2); the write-up lived on the throwaway branch `research/native-go-ssh`, not in this tree.
 - **Hybrid (native default, `ssh` escape hatch)**: rejected as two transports to build and test for one tool.
 
 ## Consequences
