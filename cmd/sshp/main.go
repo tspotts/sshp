@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/tspotts/sshp/internal/cli"
+	"github.com/tspotts/sshp/internal/output"
 	"github.com/tspotts/sshp/internal/supervisor"
 )
 
@@ -41,14 +44,30 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 }
 
 // execute performs the Run described by cfg and returns the exit status.
+//
+// Presentation choices that are not in the issues, made here:
+//
+//   - -c auto is decided per stream: stdout colours when it is a terminal,
+//     stderr when it is. -c on and -c off apply to both.
+//   - NO_COLOR is applied by cli.Parse; an explicit "-c auto" counts as an
+//     explicit -c, so it ignores NO_COLOR and falls back to terminal
+//     detection.
+//   - -d writes a startup summary (the lines upstream prints, on stderr) before
+//     the Run, then one line per spawn and exit while it runs, and
+//     "finished (T ms)" after it. They share the printer's stderr and its
+//     colours; the startup and finished lines are written outside the
+//     printer, which is safe because no Run is in progress at those times.
 func execute(cfg *cli.Config, stdout, stderr io.Writer) int {
-	if cfg.DryRun {
-		// Upstream's dry run: read and validate everything, run nothing, say so.
-		// Its -d startup lines arrive with the -d slice.
-		fmt.Fprintln(stdout, "(dry run)")
-		return supervisor.ExitOK
+	began := time.Now()
+	opts := output.Options{
+		Stdout:    output.NewPainter(colorEnabled(cfg.Color, stdout)),
+		Stderr:    output.NewPainter(colorEnabled(cfg.Color, stderr)),
+		Anonymous: cfg.Anonymous,
+		Silent:    cfg.Silent,
+		ExitCodes: cfg.ExitCodes,
+		Debug:     cfg.Debug,
 	}
-	sup, err := supervisor.New(supervisor.Options{
+	supOpts := supervisor.Options{
 		Program:    cfg.Exec,
 		SSHOptions: cfg.SSHOptions,
 		Quiet:      cfg.Quiet,
@@ -60,7 +79,27 @@ func execute(cfg *cli.Config, stdout, stderr io.Writer) int {
 		MaxJobs:    cfg.MaxJobs,
 		Stdout:     stdout,
 		Stderr:     stderr,
-	})
+		Output:     opts,
+	}
+	debug := func(text string) {
+		if cfg.Debug {
+			fmt.Fprint(stderr, opts.Stderr.DebugLine(text))
+		}
+	}
+	finished := func() { debug(fmt.Sprintf("finished (%d ms)", time.Since(began).Milliseconds())) }
+	if cfg.Debug {
+		for _, line := range debugSummary(cfg, supOpts, os.Getpid()) {
+			debug(line)
+		}
+	}
+
+	if cfg.DryRun {
+		// Upstream's dry run: read and validate everything, run nothing, say so.
+		fmt.Fprintln(stdout, "(dry run)")
+		finished()
+		return supervisor.ExitOK
+	}
+	sup, err := supervisor.New(supOpts)
 	if err != nil {
 		fmt.Fprintf(stderr, "sshp: %v\n", err)
 		return supervisor.ExitCode(supervisor.Result{}, err)
@@ -68,6 +107,49 @@ func execute(cfg *cli.Config, stdout, stderr io.Writer) int {
 	res, err := sup.Run()
 	if err != nil {
 		fmt.Fprintf(stderr, "sshp: %v\n", err)
+	} else {
+		finished()
 	}
 	return supervisor.ExitCode(res, err)
+}
+
+// colorEnabled resolves -c for one output stream.
+func colorEnabled(mode cli.ColorMode, w io.Writer) bool {
+	switch mode {
+	case cli.ColorOn:
+		return true
+	case cli.ColorOff:
+		return false
+	default:
+		return output.IsTerminal(w)
+	}
+}
+
+// debugSummary is the startup summary -d prints, in upstream's order:
+// the Targets as given (untrimmed), the ssh command without Target and remote
+// command, the remote command, sshp's pid, the Output mode and the cap.
+func debugSummary(cfg *cli.Config, o supervisor.Options, pid int) []string {
+	dests := make([]string, len(cfg.Targets))
+	for i, t := range cfg.Targets {
+		dests[i] = t.Dest
+	}
+	return []string{
+		fmt.Sprintf("hosts (%d): %s", len(dests), quoteList(dests)),
+		"ssh command: " + quoteList(append([]string{cfg.Exec}, supervisor.BaseArgv(o)...)),
+		"remote command: " + quoteList(cfg.Command),
+		fmt.Sprintf("pid: %d", pid),
+		"mode: " + cfg.Mode.String(),
+		fmt.Sprintf("max-jobs: %d", cfg.MaxJobs),
+	}
+}
+
+// quoteList renders words as upstream's -d does: [ 'a' 'b' ].
+func quoteList(words []string) string {
+	var b strings.Builder
+	b.WriteString("[ ")
+	for _, w := range words {
+		b.WriteString("'" + w + "' ")
+	}
+	b.WriteString("]")
+	return b.String()
 }
