@@ -89,6 +89,8 @@ func execute(cfg *cli.Config, stdout, stderr io.Writer) int {
 		Targets:    cfg.Targets,
 		MaxJobs:    cfg.MaxJobs,
 		Timeout:    cfg.Timeout,
+		Retries:    cfg.Retries,
+		RetryDelay: cfg.RetryDelay,
 		Stdout:     stdout,
 		Stderr:     stderr,
 		Output:     opts,

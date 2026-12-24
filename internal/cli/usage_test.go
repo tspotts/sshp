@@ -19,3 +19,13 @@ func TestUsageMentionsEveryFlag(t *testing.T) {
 		}
 	})
 }
+
+// Exit status 255 is ssh's own failure status and also a status a remote
+// command can return; -h must say that retrying on it is therefore a guess.
+func TestUsageDocumentsTheAmbiguityOf255(t *testing.T) {
+	for _, want := range []string{"255", "remote command", "more than once", "never retried"} {
+		if !strings.Contains(Usage, want) {
+			t.Errorf("usage does not mention %q", want)
+		}
+	}
+}

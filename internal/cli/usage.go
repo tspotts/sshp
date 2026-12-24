@@ -60,11 +60,26 @@ RUN CONTROL:
                                  defaults to none.
       --retries <num>            Retries per host after an ssh failure (exit
                                  255) or a failure to start, defaults to 0.
+                                 See RETRIES below.
       --retry-delay <duration>   Delay before the first retry, doubling for
-                                 each further retry, defaults to 2s.
+                                 each further retry (each delay is scaled
+                                 randomly by 0.5 to 1.5), defaults to 2s.
       --fail-fast                After a host fails, start no new hosts.
       --max-output-length <num>  Bytes of output kept per host in join mode,
                                  defaults to 1048576.
+
+RETRIES:
+  A host is retried only when ssh exits with status 255 or cannot be started.
+  A timed out host, and a remote command that fails with any other status, is
+  never retried. Each retry is announced on stderr, for example
+  "[host] retrying (2/3): ssh exited 255": the number of the attempt that is
+  starting out of the most there can be (--retries plus one).
+
+  255 is the status ssh uses for its own failures, such as an unreachable
+  host or a refused login, but it is also what a remote command that exits
+  with 255 passes through, and the two cannot be told apart. With --retries
+  such a command may run more than once; do not use --retries with commands
+  that are unsafe to repeat.
 
 Options end at the first non-option word, or at --; everything after is the
 remote command.
