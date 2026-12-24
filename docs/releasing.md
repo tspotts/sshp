@@ -13,7 +13,7 @@ Versions are SemVer tags, `vX.Y.Z`, starting at v0.1.0. `sshp -v` prints the tag
 ## Cutting v0.1.0
 
 1. Be on `main` with everything merged and CI green.
-2. Check the pipeline locally. This builds all four archives and renders the cask into `dist/` (git-ignored) and publishes nothing:
+2. Check the pipeline locally with `just release-check`, which runs the two commands below (and stops if goreleaser is missing). It builds all four archives and renders the cask into `dist/` (git-ignored) and publishes nothing:
 
    ```
    goreleaser check

@@ -75,6 +75,10 @@ The deliberate departures from sshp v1.1.5, and the additions. Anything not list
 - A closed stdout (`sshp ... | head -1`) takes the same path as the first signal, silently, and exits 4.
 - **Status report**: SIGUSR1 (and SIGINFO on macOS, which is Ctrl-T in a terminal) prints a status report to stderr and lets the Run continue: counts of pending, running, finished and failed Targets, then one line per running Target with its Label, Attempt number and elapsed time. It contains no pids. Upstream printed its report to stdout; stdout is now left for the command's output.
 
+## Development
+
+The repository has a `justfile` of the commands CI runs. Install [just](https://github.com/casey/just) with `brew install just`, then `just --list` shows the recipes and `just check` runs what CI's Lint and Test jobs do (tidy, vet, gofmt, golangci-lint, the tests with the race detector, and the darwin cross-compile). `just release-check` validates the release config with a snapshot build and publishes nothing; see [docs/releasing.md](docs/releasing.md).
+
 ## Licence
 
 sshp is released under the MIT licence; see [LICENSE](LICENSE), which carries the copyright of this rewrite. Parts of it, the usage text and the wording of ported tests, derive from upstream sshp, which is MIT-licensed too: [NOTICE](NOTICE) reproduces Dave Eddy's copyright and permission notice, and must stay with any copy of the source.
