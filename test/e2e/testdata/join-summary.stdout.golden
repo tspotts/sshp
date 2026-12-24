@@ -1,0 +1,12 @@
+finished with 3 unique results
+
+hosts (2/5): web1 web3
+load: 0.1
+warning: disk
+
+hosts (2/5): web2 web5
+load: 0.9
+
+hosts (1/5): web4
+- no output -
+

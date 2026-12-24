@@ -1,0 +1,7 @@
+interrupted: 2 of 5 finished
+
+hosts (2/5): a c
+same
+
+interrupted while running (2): b d
+skipped (1): e

@@ -1,0 +1,60 @@
+version: 2
+
+project_name: sshp
+
+before:
+  hooks:
+    - go mod download
+
+builds:
+  - id: sshp
+    main: ./cmd/sshp
+    binary: sshp
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    # Stamps main.version, which `sshp -v` prints. The v matches the tag, as
+    # upstream's -v printed one.
+    ldflags:
+      - -s -w -X main.version=v{{.Version}}
+
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files: [LICENSE, NOTICE, README.md]
+
+checksum:
+  name_template: checksums.txt
+
+# The annotated tag's message is the release notes: release.yml passes it as
+# --release-notes, which goreleaser's changelog pipe loads. Do not set
+# `changelog.disable`: that skips the pipe, and the release is published with an
+# empty body. See docs/releasing.md.
+
+release:
+  draft: false
+
+# A cask, not a formula: goreleaser's `brews` is deprecated. A cask cannot
+# declare a conflict with homebrew-core's own sshp formula; the README says to
+# install one or the other.
+homebrew_casks:
+  - name: sshp
+    directory: Casks
+    binaries: [sshp]
+    repository:
+      owner: tspotts
+      name: homebrew-sshp
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    homepage: https://github.com/tspotts/sshp
+    description: Run one command over many hosts in parallel via ssh
+    license: MIT
+    # The binary is unsigned and Homebrew quarantines cask downloads, so
+    # Gatekeeper refuses to run it on macOS. Clear the flag after install.
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/sshp"]
+          end
