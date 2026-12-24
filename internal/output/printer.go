@@ -96,6 +96,8 @@ const (
 	KindAttempt
 	// KindSkipped lists the Targets that never started; see Skipped.
 	KindSkipped
+	// KindInterrupted says the Run is shutting down; see Interrupted.
+	KindInterrupted
 )
 
 // Event is one thing for the printer to present.
@@ -157,6 +159,14 @@ func Done(i int, label string) Event { return Event{Kind: KindDone, Label: label
 // -d and -e say: it is sshp's own account of what did not run.
 func Skipped(labels []string) Event { return Event{Kind: KindSkipped, Labels: labels} }
 
+// Interrupted is an Event for the Run starting to shut down (a signal, or a
+// closed stdout). The supervisor sends it once, as the first Event of the
+// shutdown. A non-empty text is sshp's notice for the user, written to stderr
+// as "[sshp] text" in every Output mode; an empty one is a silent interrupt.
+// Join mode also changes its summary at the end of the Run: see
+// joinState.interrupted.
+func Interrupted(text string) Event { return Event{Kind: KindInterrupted, Text: text} }
+
 // Options are the presentation settings of a Run. The zero value is plain
 // line mode: no colour, every line prefixed with its Label.
 type Options struct {
@@ -202,6 +212,13 @@ type Printer struct {
 	err            error
 	group          groupState
 	skipped        []string // join mode: the listing, written after the summary
+	interrupted    bool     // an Interrupted Event was seen
+
+	// OnWriteError, if set, is called once, from the goroutine that runs Run,
+	// with the first error returned by a write. Run goes on draining its
+	// events after it, so a producer is never blocked. It is how the
+	// supervisor learns of a closed stdout while children are still running.
+	OnWriteError func(error)
 }
 
 // NewPrinter returns a Printer writing to stdout and stderr.
@@ -218,17 +235,34 @@ func NewPrinter(stdout, stderr io.Writer, opts Options) *Printer {
 func (p *Printer) Run(events <-chan Event) error {
 	for e := range events {
 		if p.err == nil {
-			p.err = p.handle(e)
+			p.fail(p.handle(e))
 		}
 	}
 	if p.join != nil && p.err == nil {
-		_, p.err = io.WriteString(p.stdout, p.join.summary(p.opts.Stdout))
+		summary := p.join.summary(p.opts.Stdout)
+		if p.interrupted {
+			summary = p.join.interruptedSummary(p.opts.Stdout)
+		}
+		_, err := io.WriteString(p.stdout, summary)
+		p.fail(err)
 	}
 	if p.skipped != nil && p.err == nil {
 		// Join mode holds the listing back so that it follows the summary.
-		_, p.err = io.WriteString(p.stderr, skippedLine(p.opts.Stderr, p.skipped))
+		_, err := io.WriteString(p.stderr, skippedLine(p.opts.Stderr, p.skipped))
+		p.fail(err)
 	}
 	return p.err
+}
+
+// fail records err as the Run's write error if it is the first.
+func (p *Printer) fail(err error) {
+	if err == nil || p.err != nil {
+		return
+	}
+	p.err = err
+	if p.OnWriteError != nil {
+		p.OnWriteError(err)
+	}
 }
 
 // handle renders one Event in line mode.
@@ -279,6 +313,13 @@ func (p *Printer) handle(e Event) error {
 			return nil
 		}
 		_, err := io.WriteString(p.stderr, skippedLine(p.opts.Stderr, e.Labels))
+		return err
+	case KindInterrupted:
+		p.interrupted = true
+		if e.Text == "" {
+			return nil
+		}
+		_, err := io.WriteString(p.stderr, p.opts.Stderr.DebugLine(e.Text))
 		return err
 	case KindStatus:
 		_, err := io.WriteString(p.stderr, e.Report.render(p.opts.Stderr))

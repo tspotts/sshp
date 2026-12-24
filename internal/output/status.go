@@ -16,6 +16,9 @@ type StatusReport struct {
 	// Skipped Targets will never start (the queue is closed); the report
 	// says so only when there are some.
 	Skipped int
+	// Interrupted Targets were terminated by a shutdown; they are neither
+	// finished ok nor failed. The report says so only when there are some.
+	Interrupted int
 	// Active are the running Targets (those holding a Slot), in the order
 	// they started.
 	Active []ActiveTarget
@@ -47,7 +50,7 @@ func (r StatusReport) render(paint Painter) string {
 	var b strings.Builder
 	b.WriteString(paint.DebugLine("status: " + strconv.Itoa(r.Pending) + " pending, " +
 		strconv.Itoa(len(r.Active)) + " running, " + strconv.Itoa(r.OK) + " finished ok, " +
-		strconv.Itoa(r.Failed) + " failed" + r.skippedText()))
+		strconv.Itoa(r.Failed) + " failed" + r.skippedText() + r.interruptedText()))
 	for _, a := range r.Active {
 		b.WriteString(paint.DebugLine("running " + a.Label + ": attempt " + strconv.Itoa(a.Attempt) + ", " + elapsed(a.Elapsed)))
 	}
@@ -59,6 +62,13 @@ func (r StatusReport) skippedText() string {
 		return ""
 	}
 	return ", " + strconv.Itoa(r.Skipped) + " skipped"
+}
+
+func (r StatusReport) interruptedText() string {
+	if r.Interrupted == 0 {
+		return ""
+	}
+	return ", " + strconv.Itoa(r.Interrupted) + " interrupted"
 }
 
 // elapsed shows d to the precision a person watching a Run wants: whole

@@ -54,12 +54,12 @@ import (
 //     Attempt's output; observe answers it with joinTarget.reset, which drops
 //     the buffer, hash and truncation flag and leaves the Target in flight.
 //     The retry notice itself is an ordinary KindMessage on stderr.
-//   - Interrupt (#20): joinState.targets(state) lists the Targets in a state,
-//     counts says how many are in each, and group renders any subset of
-//     Targets as the same summary lines. "interrupted: M of N finished" is
-//     counts().finished of len(labels); the finished Targets go through
-//     group, and in-flight and unstarted Labels are listed from targets.
-//     summary (the complete-Run rendering) is just group over every Target.
+//   - Interrupt (#20): an Interrupted Event makes the printer write
+//     interruptedSummary instead of summary. A Target that shutdown
+//     terminated does not get a Done Event, so it is still InFlight at the
+//     end; Targets that never started are Unstarted. See interruptedSummary
+//     for the layout. summary (the complete-Run rendering) is group over the
+//     finished Targets.
 
 // JoinOptions turn on join mode. A nil Options.Join is line mode.
 type JoinOptions struct {
@@ -224,10 +224,60 @@ func (s *joinState) summary(paint Painter) string {
 	return s.group(paint, s.in(Finished))
 }
 
+// interruptedSummary is the rendering at the end of an interrupted Run (a
+// signal, a closed stdout), written instead of summary. The header
+// "interrupted: M of N finished" replaces "finished with K unique results";
+// the finished Targets follow, grouped as usual, and then two lists, each
+// only if it is not empty:
+//
+//	interrupted while running (2): web2 web4
+//	skipped (3): web5 web6 web7
+//
+// The first lists the Targets that were still in flight when the Run ended
+// (their partial output is not shown: it is incomplete, and it would make the
+// groups unreliable); the second lists the Targets that never started. The
+// second repeats the Skipped listing on stderr, so that the summary on stdout
+// is complete in itself. M counts the Targets in the Finished state; N is all
+// of the Run's Targets.
+func (s *joinState) interruptedSummary(paint Painter) string {
+	_, _, finished := s.counts()
+	var sb strings.Builder
+	sb.WriteString("interrupted: " + paint.Paint(ColorMagenta, strconv.Itoa(finished)) + " of " +
+		paint.Paint(ColorMagenta, strconv.Itoa(len(s.targets))) + " finished\n\n")
+	_, body := s.groups(paint, s.in(Finished))
+	sb.WriteString(body)
+	for _, l := range []struct {
+		title string
+		state TargetState
+	}{{"interrupted while running", InFlight}, {"skipped", Unstarted}} {
+		ts := s.in(l.state)
+		if len(ts) == 0 {
+			continue
+		}
+		sb.WriteString(l.title + " (" + paint.Paint(ColorMagenta, strconv.Itoa(len(ts))) + "):")
+		for _, t := range ts {
+			sb.WriteString(" " + paint.Paint(ColorCyan, t.label))
+		}
+		sb.WriteString("\n")
+	}
+	return sb.String()
+}
+
 // group renders ts as the join summary: the number of unique outputs, then
 // each distinct output with the Labels that produced it. "(K/N)" counts
 // against all of the Run's Targets, not just ts.
 func (s *joinState) group(paint Painter, ts []*joinTarget) string {
+	n, body := s.groups(paint, ts)
+	head := "finished with " + paint.Paint(ColorMagenta, strconv.Itoa(n)) + " unique result"
+	if n != 1 {
+		head += "s"
+	}
+	return head + "\n\n" + body
+}
+
+// groups renders each distinct output among ts with the Labels that produced
+// it, and returns how many distinct outputs there are.
+func (s *joinState) groups(paint Painter, ts []*joinTarget) (int, string) {
 	type bucket struct {
 		first *joinTarget
 		among []string
@@ -246,11 +296,6 @@ func (s *joinState) group(paint Painter, ts []*joinTarget) string {
 	}
 
 	var sb strings.Builder
-	sb.WriteString("finished with " + paint.Paint(ColorMagenta, strconv.Itoa(len(buckets))) + " unique result")
-	if len(buckets) != 1 {
-		sb.WriteString("s")
-	}
-	sb.WriteString("\n\n")
 	for _, b := range buckets {
 		sb.WriteString("hosts (" + paint.Paint(ColorMagenta, strconv.Itoa(len(b.among))) + "/" +
 			paint.Paint(ColorMagenta, strconv.Itoa(len(s.targets))) + "):")
@@ -266,5 +311,5 @@ func (s *joinState) group(paint Painter, ts []*joinTarget) string {
 		}
 		sb.WriteString("\n")
 	}
-	return sb.String()
+	return len(buckets), sb.String()
 }
