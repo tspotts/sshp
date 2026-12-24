@@ -169,3 +169,25 @@ func TestTimeoutOfZeroSetsNoDeadline(t *testing.T) {
 		t.Errorf("res %+v err %v stdout %q", res, err, h.stdout.String())
 	}
 }
+
+func TestTimeoutDoesNotFireWhileSSHHasExitedAndOnlyThePipeIsHeld(t *testing.T) {
+	// ssh exits 0 at once but a grandchild holds its output open, so the Slot
+	// is draining for the 2s WaitDelay. The deadline passes in that window:
+	// ssh was done in time, so the Target must not be marked timed out.
+	h, clk := newTimedHarness(t, fakessh.Scenario{
+		"leaky": {{fakessh.Stdout("hello"), fakessh.HoldPipe(), fakessh.Exit(0)}},
+	}, time.Second, 1, "leaky")
+	wait := h.start(t)
+	waitPending(t, clk, 1, "the timeout timer")
+	// ssh's exit disarms the deadline timer, which is what can be observed.
+	waitPending(t, clk, 0, "ssh's exit to disarm the deadline")
+	clk.Advance(time.Second)
+
+	res, err := wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := res.Targets[0]; r.TimedOut || r.Failed() || r.ExitCode != 0 {
+		t.Errorf("Target %+v, want success: ssh exited before the deadline", r)
+	}
+}

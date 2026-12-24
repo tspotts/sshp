@@ -106,6 +106,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -481,22 +482,52 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 		// goroutine, when they are the same writer.
 		stderr = stdout
 	}
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-	cmd.WaitDelay = s.waitDelay()
+	// The child's output goes through pipes made here, not os/exec's: with an
+	// *os.File for each stream cmd.Wait returns when the process exits, so the
+	// deadline can tell "ssh is gone" from "something still holds its pipe",
+	// and the drain below is a separate, bounded step.
+	type pipeCopy struct {
+		r *os.File
+		w *lineWriter
+	}
+	outR, outW, perr := os.Pipe()
+	if perr != nil {
+		return s.startFailed(a, events, perr)
+	}
+	readers, writers := []*os.File{outR}, []*os.File{outW}
+	cmd.Stdout, cmd.Stderr = outW, outW
+	copies := []pipeCopy{{outR, stdout}}
+	if stderr != stdout {
+		errR, errW, perr := os.Pipe()
+		if perr != nil {
+			closeFiles(readers)
+			closeFiles(writers)
+			return s.startFailed(a, events, perr)
+		}
+		readers, writers = append(readers, errR), append(writers, errW)
+		cmd.Stderr = errW
+		copies = append(copies, pipeCopy{errR, stderr})
+	}
 
 	// Counted before the start, so that a child that has shown itself is
 	// always in the count the shutdown notice gives.
 	s.children.Add(1)
 	defer s.children.Add(-1)
-	if err := cmd.Start(); err != nil {
-		s.put(events, output.Message(a.Target.Label, fmt.Sprintf("failed to start %s: %v", s.opts.Program, err)).ForTarget(a.Index))
-		return attemptResult{exitCode: -1, err: err}
+	startErr := cmd.Start()
+	closeFiles(writers) // the child has its own copies now
+	if startErr != nil {
+		closeFiles(readers)
+		return s.startFailed(a, events, startErr)
+	}
+	copied := make(chan struct{}, len(copies))
+	for _, c := range copies {
+		go func() { _, _ = c.w.ReadFrom(c.r); copied <- struct{}{} }()
 	}
 	pid := cmd.Process.Pid
 
 	// Wait in the background so the deadline can be selected against it. exited
-	// is closed once the process is gone and its output drained; err is
-	// written before that and read after it.
+	// is closed once the process is gone, whatever still holds its pipes; err
+	// is written before that and read after it.
 	var err error
 	exited := make(chan struct{})
 	go func() { err = cmd.Wait(); close(exited) }()
@@ -507,9 +538,10 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 	// because the printer is stalled. timedOut, abandoned and late are written
 	// by the monitor and read after monitored is closed.
 	var deadline <-chan time.Time
+	var stopDeadline = func() {}
 	if s.opts.Timeout > 0 {
 		t := s.clock.NewTimer(s.opts.Timeout)
-		defer t.Stop()
+		stopDeadline = func() { t.Stop() }
 		deadline = t.C()
 	}
 	timedOut, abandoned := false, false
@@ -517,6 +549,7 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 	monitored := make(chan struct{})
 	go func() {
 		defer close(monitored)
+		defer stopDeadline() // the deadline is over once ssh has exited, drain or not
 		select {
 		case <-exited:
 		case <-deadline:
@@ -544,6 +577,13 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 	if late != nil {
 		s.put(events, *late)
 	}
+	// Drain: ssh is gone (or abandoned); give the copies WaitDelay to reach end
+	// of file, or until Force, then close the pipes to cut off a holder.
+	if !abandoned {
+		s.drain(copied, len(copies), readers)
+	} else {
+		closeFiles(readers)
+	}
 	stdout.close()
 	stderr.close()
 	if !stdout.drained() || !stderr.drained() {
@@ -551,8 +591,8 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 	}
 	var res attemptResult
 	if abandoned {
-		// Force gave up waiting for cmd.Wait, which is still draining in its
-		// goroutine and owns err: the child was SIGKILLed.
+		// Force gave up waiting for cmd.Wait, which still owns err: the child
+		// was SIGKILLed.
 		res = attemptResult{exitCode: 128 + int(syscall.SIGKILL)}
 	} else {
 		res = waitOutcome(cmd, err)
@@ -560,6 +600,37 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 	res.pid, res.timedOut = pid, timedOut
 	res.interrupted = !timedOut && res.exitCode != 0 && s.stopping()
 	return res
+}
+
+// startFailed reports that the child could not be started.
+func (s *Supervisor) startFailed(a Attempt, events chan<- output.Event, err error) attemptResult {
+	s.put(events, output.Message(a.Target.Label, fmt.Sprintf("failed to start %s: %v", s.opts.Program, err)).ForTarget(a.Index))
+	return attemptResult{exitCode: -1, err: err}
+}
+
+// drain waits for n copies to finish, at most waitDelay and not past Force,
+// and then closes the read ends, which ends any copy still blocked because a
+// process the child left behind holds the write end open.
+func (s *Supervisor) drain(copied <-chan struct{}, n int, readers []*os.File) {
+	t := time.NewTimer(s.waitDelay())
+	defer t.Stop()
+	for left := n; left > 0; {
+		select {
+		case <-copied:
+			left--
+		case <-t.C:
+			left = 0
+		case <-s.force:
+			left = 0
+		}
+	}
+	closeFiles(readers)
+}
+
+func closeFiles(fs []*os.File) {
+	for _, f := range fs {
+		_ = f.Close()
+	}
 }
 
 // abandonedMessage is the stderr warning for a drain that gave up: ssh has
