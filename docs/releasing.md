@@ -8,7 +8,6 @@ Versions are SemVer tags, `vX.Y.Z`, starting at v0.1.0. `sshp -v` prints the tag
 
 - `tspotts/homebrew-sshp` exists and is public, with a `Casks/` directory or at least a default branch to push to.
 - The repository has an Actions secret `HOMEBREW_TAP_TOKEN`: a fine-grained token with Contents read and write on `tspotts/homebrew-sshp` only. Without it the release job fails at the cask step, after the GitHub Release already exists.
-- The README still says no release has been tagged. Once v0.1.0 is out, change that paragraph (`test/readme` pins the sentence, so update `TestREADMESaysNoReleaseYet` with it).
 
 ## Cutting v0.1.0
 
@@ -32,6 +31,6 @@ Versions are SemVer tags, `vX.Y.Z`, starting at v0.1.0. `sshp -v` prints the tag
 
 4. Watch the `Release` run in Actions. When it is green, check the GitHub Release has four tarballs and `checksums.txt`, and that the tap has a new commit.
 5. Try it: `brew install tspotts/sshp/sshp`, then `sshp -v`. Use the qualified name, because homebrew-core has its own `sshp` formula.
-6. Update the README's install paragraph as noted above.
+6. Update the README's install paragraph to link the new release (`TestREADMELinksLatestRelease` pins the v0.1.0 link, so bump it with each release).
 
 If a release fails part-way, fix the cause and re-run the failed job. If the tag itself was wrong, delete the GitHub Release and the tag (`git push origin :refs/tags/v0.1.0`) and tag again; do not reuse a version that anyone could have installed.

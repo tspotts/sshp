@@ -6,7 +6,7 @@ It is a port in spirit, not a drop-in replacement. The flags, the three output m
 
 ## Install
 
-No release has been tagged yet, so none of the routes below has anything to download. They are the routes that will work once the first release is cut.
+The latest release is [v0.1.0](https://github.com/tspotts/sshp/releases/tag/v0.1.0). There are three ways to install it:
 
 - **Homebrew** (macOS): `brew install tspotts/sshp/sshp`. Use the qualified name. homebrew-core has its own `sshp` formula, for Dave Eddy's original, and it links the same `bin/sshp`, so only one of the two can be installed at a time.
 - **GitHub Releases**: download the tarball for your OS and CPU (linux or darwin, amd64 or arm64) from the repository's GitHub Releases page, check it against the published checksums, and put `sshp` on your `PATH`. The macOS binary is not signed or notarized.

@@ -175,11 +175,14 @@ func TestREADMEExitCodes(t *testing.T) {
 	}
 }
 
-// TestREADMESaysNoReleaseYet: install must not claim a release exists until
-// one is tagged (ticket #22 builds the pipeline; the first tag is the
-// maintainer's).
-func TestREADMESaysNoReleaseYet(t *testing.T) {
-	if !strings.Contains(readme(t), "No release has been tagged yet") {
-		t.Error("README must say plainly that no release has been tagged yet")
+// TestREADMELinksLatestRelease: install must point at the release page, and
+// must not claim that no release exists.
+func TestREADMELinksLatestRelease(t *testing.T) {
+	r := readme(t)
+	if strings.Contains(r, "No release has been tagged yet") {
+		t.Error("README still says no release has been tagged")
+	}
+	if !strings.Contains(r, "https://github.com/tspotts/sshp/releases/tag/v0.1.0") {
+		t.Error("README must link the v0.1.0 release")
 	}
 }
