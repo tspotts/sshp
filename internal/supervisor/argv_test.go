@@ -56,3 +56,12 @@ func TestExitCode(t *testing.T) {
 		}
 	}
 }
+
+func TestBaseArgvIsArgvWithoutTargetAndCommand(t *testing.T) {
+	opts := supervisor.Options{
+		Port: "22", Quiet: true, SSHOptions: []string{"X=1"}, Command: []string{"ls"},
+	}
+	if got, want := supervisor.BaseArgv(opts), []string{"-o", "X=1", "-q", "-p", "22"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
