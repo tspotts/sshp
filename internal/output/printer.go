@@ -6,9 +6,10 @@
 //
 // The supervisor and the printer meet at a stream of Events. The supervisor
 // produces them from many goroutines; Printer.Run is the single consumer.
-// Today there is one renderer, line mode. The group and join modes, retry
-// messages and skipped lists are further Event kinds and further renderers
-// behind (*Printer).handle; none of them changes the supervisor's side of the
+// Line mode is the renderer in this file; join mode (join.go) is a second one,
+// entered through Options.Join. The group mode, retry messages and skipped
+// lists are further Event kinds and further renderers behind
+// (*Printer).handle; none of them changes the supervisor's side of the
 // contract beyond sending more kinds of Event.
 //
 // Presentation settings travel in Options. Colour is a Painter per stream
@@ -76,6 +77,11 @@ const (
 	KindExit
 	// KindDebug is a -d line that is not about an exit, such as "spawned".
 	KindDebug
+	// KindStart says a Target took a Slot. Only join mode uses it.
+	KindStart
+	// KindDone says a Target is finished, after all its output. Only join
+	// mode uses it.
+	KindDone
 )
 
 // Event is one thing for the printer to present.
@@ -84,6 +90,9 @@ type Event struct {
 	Label  string
 	Stream Stream // KindLine only
 	Text   string // the line without its newline, or the message
+	// Target is the Target's index in the Run's Targets. Join mode keys on it
+	// (Labels need not be unique); line mode ignores it.
+	Target int
 
 	// KindExit only.
 	Pid      int
@@ -101,6 +110,19 @@ func Line(label string, stream Stream, text string) Event {
 func Message(label, text string) Event {
 	return Event{Kind: KindMessage, Label: label, Text: text}
 }
+
+// ForTarget returns e marked as belonging to the Target at index i.
+func (e Event) ForTarget(i int) Event {
+	e.Target = i
+	return e
+}
+
+// Start is an Event for the Target at index i taking a Slot.
+func Start(i int, label string) Event { return Event{Kind: KindStart, Label: label, Target: i} }
+
+// Done is an Event for the Target at index i being finished, sent after every
+// Event about its output.
+func Done(i int, label string) Event { return Event{Kind: KindDone, Label: label, Target: i} }
 
 // Options are the presentation settings of a Run. The zero value is plain
 // line mode: no colour, every line prefixed with its Label.
@@ -122,6 +144,8 @@ type Options struct {
 	// Debug (-d) enables KindDebug events and the "[sshp] pid label exited"
 	// line, both on stderr.
 	Debug bool
+	// Join (-j) selects join mode (see join.go); nil is line mode.
+	Join *JoinOptions
 }
 
 // Exit is an Event for the end of a Target: the exit status of its final
@@ -139,12 +163,17 @@ func Debug(text string) Event { return Event{Kind: KindDebug, Text: text} }
 type Printer struct {
 	stdout, stderr io.Writer
 	opts           Options
+	join           *joinState
 	err            error
 }
 
 // NewPrinter returns a Printer writing to stdout and stderr.
 func NewPrinter(stdout, stderr io.Writer, opts Options) *Printer {
-	return &Printer{stdout: stdout, stderr: stderr, opts: opts}
+	p := &Printer{stdout: stdout, stderr: stderr, opts: opts}
+	if opts.Join != nil {
+		p.join = newJoinState(*opts.Join)
+	}
+	return p
 }
 
 // Run renders events until the channel is closed, and returns the first write
@@ -155,12 +184,20 @@ func (p *Printer) Run(events <-chan Event) error {
 			p.err = p.handle(e)
 		}
 	}
+	if p.join != nil && p.err == nil {
+		_, p.err = io.WriteString(p.stdout, p.join.summary(p.opts.Stdout))
+	}
 	return p.err
 }
 
 // handle renders one Event in line mode.
 func (p *Printer) handle(e Event) error {
+	if p.join != nil && p.join.observe(e) {
+		return nil
+	}
 	switch e.Kind {
+	case KindStart, KindDone:
+		return nil
 	case KindLine:
 		if p.opts.Silent {
 			return nil
