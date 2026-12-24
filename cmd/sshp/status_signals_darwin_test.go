@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestSIGINFOAsksForAStatusReportOnDarwin(t *testing.T) {
+func TestSignalSIGINFOAsksForAStatusReportOnDarwin(t *testing.T) {
 	if !slices.Contains(statusSignals(), os.Signal(syscall.SIGINFO)) {
 		t.Errorf("SIGINFO is not a status signal: %v", statusSignals())
 	}

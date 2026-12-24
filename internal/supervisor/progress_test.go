@@ -143,7 +143,7 @@ func TestStatusBeforeAndAfterTheRunIsHarmless(t *testing.T) {
 	}
 }
 
-func TestStatusIsSafeToCallConcurrentlyWithARun(t *testing.T) {
+func TestConcurrencyStatusIsSafeToCallDuringARun(t *testing.T) {
 	names := []string{"a", "b", "c", "d", "e", "f"}
 	sc := fakessh.Scenario{}
 	for _, n := range names {

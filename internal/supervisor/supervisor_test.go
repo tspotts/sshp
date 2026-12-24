@@ -293,7 +293,7 @@ func TestSingleSlotRunsTargetsOneAtATimeInInputOrder(t *testing.T) {
 	}
 }
 
-func TestLinesFromConcurrentTargetsAreNeverSplitOrInterleaved(t *testing.T) {
+func TestConcurrencyLinesFromConcurrentTargetsAreNeverSplitOrInterleaved(t *testing.T) {
 	const count, pad = 3000, 3000
 	sc := fakessh.Scenario{}
 	names := []string{"h1", "h2", "h3"}

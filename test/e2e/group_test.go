@@ -38,7 +38,7 @@ func TestGroupModeAnonymousHasNoHeaders(t *testing.T) {
 	}
 }
 
-func TestGroupModeConcurrentRunKeepsEachTargetsLinesUnderItsHeader(t *testing.T) {
+func TestConcurrencyGroupModeRunKeepsEachTargetsLinesUnderItsHeader(t *testing.T) {
 	const targets, lines = 6, 200
 	scenario := fakessh.Scenario{}
 	var names []string

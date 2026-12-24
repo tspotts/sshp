@@ -97,13 +97,13 @@ is a subtest.
 
 | Upstream scenario | Test |
 |---|---|
-| group header and interleave golden | `e2e.TestGroupModeGolden`, `e2e.TestGroupModeColourAndExitCodesGolden`, `output.TestGroupModePrintsHeaderOnEachChangeOfTarget`, `output.TestGroupModeStreamsKeepTheirOwnHeaders`, `e2e.TestGroupModeConcurrentRunKeepsEachTargetsLinesUnderItsHeader` |
+| group header and interleave golden | `e2e.TestGroupModeGolden`, `e2e.TestGroupModeColourAndExitCodesGolden`, `output.TestGroupModePrintsHeaderOnEachChangeOfTarget`, `output.TestGroupModeStreamsKeepTheirOwnHeaders`, `e2e.TestConcurrencyGroupModeRunKeepsEachTargetsLinesUnderItsHeader` |
 
 ### test_20_signals
 
 | Upstream scenario | Test |
 |---|---|
-| SIGUSR1 prints the status, the Run carries on (now on stderr) | `e2e.TestSignalStatusReportOnSIGUSR1` (and `e2e.TestSignalStatusReportOnSIGINFO` on darwin), `cmd/sshp.TestSIGUSR1AsksForAStatusReport`, `supervisor.TestStatusReportsExactCountsAndElapsedTimes`, `output.TestStatusReportGoesToStderrInOneWrite` |
+| SIGUSR1 prints the status, the Run carries on (now on stderr) | `e2e.TestSignalStatusReportOnSIGUSR1` (and `e2e.TestSignalStatusReportOnSIGINFO` on darwin), `cmd/sshp.TestSignalSIGUSR1AsksForAStatusReport`, `supervisor.TestStatusReportsExactCountsAndElapsedTimes`, `output.TestStatusReportGoesToStderrInOneWrite` |
 | SIGTERM and SIGINT exit 4 (ours: graceful, also SIGHUP, second signal forces) | `e2e.TestSignalFirstSignalTerminatesRunningTargetsListsSkippedAndExitsFour`, `e2e.TestSignalSecondSignalForceKillsAChildThatIgnoresSIGTERM`, `supervisor.TestSignalFirstInterruptTerminatesRunningTargetsAndSkipsTheRest`, `supervisor.TestSignalSecondSignalKillsEveryChildWithoutWaitingOutTheGrace`, `supervisor.TestSignalEscalatesToSIGKILLThreeSecondsAfterSIGTERMForAFakeThatIgnoresIt`, `cmd/sshp.TestSignalFirstShutdownSignalInterruptsAndLaterOnesForce` |
 | a child that closed its output does not block shutdown (issue 23) | `supervisor.TestSignalChildThatClosedItsOutputDoesNotBlockShutdown` (closed output and a pipe held by a grandchild), `supervisor.TestConcurrencyLeakedPipeHolderDelaysTheRunByAboutTheDefaultWaitDelay`, `e2e.TestConcurrencyLeakedPipeHolderCannotWedgeTheRun` |
 
@@ -131,7 +131,7 @@ is a subtest.
 | signal deaths counted as success (19) | see test_10 |
 | leading-dash or whitespace destinations as argument injection (21) | `hosts.TestParseRejects` |
 | blocking on a child that closes its streams (23) | see test_20 |
-| partial writes in group mode (29) | `output.TestGroupModeHeaderAndLineAreOneWrite`, `output.TestEachLineIsOneWrite`, `supervisor.TestLinesFromConcurrentTargetsAreNeverSplitOrInterleaved` |
+| partial writes in group mode (29) | `output.TestGroupModeHeaderAndLineAreOneWrite`, `output.TestEachLineIsOneWrite`, `supervisor.TestConcurrencyLinesFromConcurrentTargetsAreNeverSplitOrInterleaved` |
 | lax number parsing (28) | `cli.TestUsageErrors/max-jobs_*` |
 
 ## Process hygiene
