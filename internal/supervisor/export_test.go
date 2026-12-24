@@ -36,3 +36,18 @@ func (s *Supervisor) DrainAfterBlocked(prior time.Duration) time.Duration {
 	s.drain(make(chan struct{}), 1, m, []*os.File{r})
 	return time.Since(start)
 }
+
+// DrainGaveUp runs drain over a pipe a holder never lets go of, after Force
+// first when forced, and reports whether drain gave up because WaitDelay ran
+// out (the case the "abandoned the pipe" warning describes).
+func (s *Supervisor) DrainGaveUp(forced bool) bool {
+	r, w, err := os.Pipe()
+	if err != nil {
+		panic(err)
+	}
+	defer w.Close()
+	if forced {
+		s.Force()
+	}
+	return s.drain(make(chan struct{}), 1, &stallMeter{}, []*os.File{r})
+}

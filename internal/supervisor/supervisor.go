@@ -462,6 +462,7 @@ func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.E
 	began := s.clock.Now()
 	id := s.track.start(t.Label, began)
 	r := s.runAttempt(a, events)
+	ran, ranNumber := r, a.Number // the last Attempt that started a child, for the exit report
 	for a.Number <= s.opts.Retries && retryable(r) && !s.stopping() {
 		s.put(events, output.Message(t.Label, retryNotice(a.Number, s.opts.Retries, r)).ForTarget(index))
 		if !s.waitRetry(backoff(s.opts.RetryDelay, a.Number, s.rand)) {
@@ -471,13 +472,16 @@ func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.E
 		s.track.attempt(id, a.Number)
 		s.put(events, output.AttemptStart(index, t.Label, a.Number))
 		r = s.runAttempt(a, events)
+		if r.pid != 0 {
+			ran, ranNumber = r, a.Number
+		}
 	}
-	if r.pid != 0 && r.err == nil {
+	if ran.pid != 0 && ran.err == nil {
 		// One exit report per Target, after all its output, for -e and -d.
 		// Elapsed spans the Target's whole life, so with retries it
 		// includes the delays between Attempts. It is measured on the injected
 		// clock.
-		s.put(events, output.Exit(t.Label, r.pid, r.exitCode, s.clock.Now().Sub(began), a.Number).ForTarget(a.Index))
+		s.put(events, output.Exit(t.Label, ran.pid, ran.exitCode, s.clock.Now().Sub(began), ranNumber).ForTarget(a.Index))
 	}
 	if r.fatal != nil {
 		s.fail(r.fatal)
@@ -582,6 +586,12 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 			select {
 			case <-exited: // it finished as the deadline passed: not a timeout
 				stoppedAtExit = s.stopping()
+			case <-s.stop:
+				// Shutdown began as the deadline passed. Select picks among
+				// ready cases at random; shutdown is the cause, so it wins
+				// and the Attempt is not recorded as a timeout.
+				stoppedAtExit = true
+				abandoned = s.terminate(cmd.Process, exited)
 			default:
 				timedOut = true
 				// Before the child is terminated when the queue has room,
@@ -607,14 +617,15 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 	}
 	// Drain: ssh is gone (or abandoned); give the copies WaitDelay to reach end
 	// of file, or until Force, then close the pipes to cut off a holder.
+	gaveUp := false
 	if !abandoned {
-		s.drain(copied, len(copies), stalls, readers)
+		gaveUp = s.drain(copied, len(copies), stalls, readers)
 	} else {
 		closeFiles(readers)
 	}
 	stdout.close()
 	stderr.close()
-	if !stdout.drained() || !stderr.drained() {
+	if gaveUp && (!stdout.drained() || !stderr.drained()) {
 		s.put(events, output.Message(a.Target.Label, abandonedMessage(s.waitDelay())))
 	}
 	var res attemptResult
@@ -650,7 +661,11 @@ func (s *Supervisor) startFailed(a Attempt, events chan<- output.Event, err erro
 // stdout and stderr that overlap count once (see stallMeter). Only Force
 // ends the wait for a printer that never unblocks, which is the point: output
 // is not dropped because the reader is slow.
-func (s *Supervisor) drain(copied <-chan struct{}, copies int, stalls *stallMeter, readers []*os.File) {
+//
+// It reports whether it gave up because WaitDelay ran out with a copy still
+// going, which is the only case that means something holds the pipe. Force
+// ending the wait says nothing about the pipe.
+func (s *Supervisor) drain(copied <-chan struct{}, copies int, stalls *stallMeter, readers []*os.File) (gaveUp bool) {
 	t := time.NewTimer(s.waitDelay())
 	defer t.Stop()
 	// The meter runs from the start of the Attempt; only stalled time from
@@ -667,12 +682,18 @@ func (s *Supervisor) drain(copied <-chan struct{}, copies int, stalls *stallMete
 				counted = total
 				continue
 			}
+			select {
+			case <-s.force: // Force ended it too: the user said stop, nothing was given up on
+			default:
+				gaveUp = true
+			}
 			left = 0
 		case <-s.force:
 			left = 0
 		}
 	}
 	closeFiles(readers)
+	return gaveUp
 }
 
 func closeFiles(fs []*os.File) {

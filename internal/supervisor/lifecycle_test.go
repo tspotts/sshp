@@ -6,6 +6,7 @@ package supervisor_test
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -221,5 +222,24 @@ func TestPipeCreationFailureStaysExit3WhenStderrIsClosedToo(t *testing.T) {
 	}
 	if got := supervisor.ExitCode(res, err); got != supervisor.ExitInternal {
 		t.Errorf("exit %d, want %d", got, supervisor.ExitInternal)
+	}
+}
+
+func TestExitLineIsReportedWhenTheLastRetryFailsToStart(t *testing.T) {
+	// Attempt 1 runs ssh, which exits 255 and removes itself, so the retry's
+	// start fails. The Target did run a child, so its exit is reported.
+	script := filepath.Join(t.TempDir(), "ssh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nrm -- \"$0\"\nexit 255\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, fakessh.Scenario{}, 1, "a")
+	h.opts.Program = script
+	h.opts.Retries = 1
+	h.opts.Output.ExitCodes = true
+	if _, err := h.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.stdout.String(); !strings.Contains(got, "exited: 255") {
+		t.Errorf("stdout %q, want an exit line for the ssh that ran (exit 255)", got)
 	}
 }

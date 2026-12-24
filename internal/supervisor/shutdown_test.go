@@ -587,3 +587,20 @@ func TestDrainCutsOffAPipeHolderAfterWaitDelayEvenIfThePrinterStalledEarlier(t *
 		t.Errorf("drain took %v, want about the 50ms WaitDelay", took)
 	}
 }
+
+func TestDrainEndedByForceIsNotReportedAsAGiveUpOnAPipeHolder(t *testing.T) {
+	// Force ends the wait because the user said stop, not because something
+	// held the pipe past WaitDelay: the "abandoned the pipe after 2s"
+	// warning would be false (the child was killed; nothing holds the pipe).
+	for _, forced := range []bool{false, true} {
+		h := newHarness(t, fakessh.Scenario{"a": {{fakessh.Stdout("x")}}}, 1, "a")
+		h.opts.WaitDelay = 50 * time.Millisecond
+		s, err := supervisor.New(h.opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := s.DrainGaveUp(forced); got == forced {
+			t.Errorf("forced=%v: drain reported gave-up=%v, want %v", forced, got, !forced)
+		}
+	}
+}
