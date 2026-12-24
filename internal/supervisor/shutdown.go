@@ -17,7 +17,7 @@ import (
 // cancelled, and every running Attempt sees stop closed), and tells the
 // printer. Each runAttempt, on seeing stop closed, escalates its own child:
 // SIGTERM now and SIGKILL after KillGrace. That is why there is no registry of
-// children: a worker that took a Target just before the signal and spawns
+// children: a Slot that took a Target just before the signal and spawns
 // just after it still ends up signalled, because its Attempt selects on stop
 // from the moment the child exists. Children share sshp's process group
 // (ADR 0002), so only each child's pid is signalled.

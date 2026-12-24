@@ -59,7 +59,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 //     stdout.
 //   - -d writes a startup summary (the lines upstream prints, on stderr) before
 //     the Run, then one line per spawn and exit while it runs, and
-//     "finished (T ms)" after it. They share the printer's stderr and its
+//     "finished (T ms)" after it. "finished" is printed whenever the Run ended
+//     without an output error, including after an interrupt (exit 4). They share the printer's stderr and its
 //     colours; the startup and finished lines are written outside the
 //     printer, which is safe because no Run is in progress at those times.
 func execute(cfg *cli.Config, stdout, stderr io.Writer) int {
@@ -89,7 +90,7 @@ func execute(cfg *cli.Config, stdout, stderr io.Writer) int {
 		Port:       cfg.Port,
 		Command:    cfg.Command,
 		Targets:    cfg.Targets,
-		MaxJobs:    cfg.MaxJobs,
+		Slots:      cfg.Slots,
 		Timeout:    cfg.Timeout,
 		Retries:    cfg.Retries,
 		RetryDelay: cfg.RetryDelay,
@@ -164,17 +165,17 @@ func colorEnabled(mode cli.ColorMode, w io.Writer) bool {
 // the Targets as given (untrimmed), the ssh command without Target and remote
 // command, the remote command, sshp's pid, the Output mode and the cap.
 func debugSummary(cfg *cli.Config, o supervisor.Options, pid int) []string {
-	dests := make([]string, len(cfg.Targets))
+	targets := make([]string, len(cfg.Targets))
 	for i, t := range cfg.Targets {
-		dests[i] = t.Dest
+		targets[i] = t.Arg
 	}
 	return []string{
-		fmt.Sprintf("hosts (%d): %s", len(dests), quoteList(dests)),
+		fmt.Sprintf("hosts (%d): %s", len(targets), quoteList(targets)),
 		"ssh command: " + quoteList(append([]string{cfg.Exec}, supervisor.BaseArgv(o)...)),
 		"remote command: " + quoteList(cfg.Command),
 		fmt.Sprintf("pid: %d", pid),
 		"mode: " + cfg.Mode.String(),
-		fmt.Sprintf("max-jobs: %d", cfg.MaxJobs),
+		fmt.Sprintf("max-jobs: %d", cfg.Slots),
 	}
 }
 

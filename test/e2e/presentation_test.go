@@ -100,7 +100,7 @@ func TestExitCodesGolden(t *testing.T) {
 }
 
 func TestExitCodesPlainLine(t *testing.T) {
-	// Upstream's golden for -e with colour off: "[host] exited: 0 (TIME ms)".
+	// Upstream's golden for -e with colour off: "[label] exited: 0 (TIME ms)".
 	env := testutil.NewEnv(t, fakesshBin, fakessh.Scenario{"example-host": {{}}})
 	p := start(t, env, "", "-e", "-c", "off", "-x", env.FakeSSH, "-f", hostsFile(t, "example-host"), "true")
 	p.wait(t)

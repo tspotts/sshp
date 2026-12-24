@@ -11,7 +11,6 @@ import (
 const (
 	ColorRed     = "\x1b[0;31m"
 	ColorGreen   = "\x1b[0;32m"
-	ColorYellow  = "\x1b[0;33m"
 	ColorMagenta = "\x1b[0;35m"
 	ColorCyan    = "\x1b[0;36m"
 	colorReset   = "\x1b[0m"

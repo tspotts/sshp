@@ -16,10 +16,10 @@ func parse(t *testing.T, input string) []Target {
 	return got
 }
 
-func dests(ts []Target) []string {
+func targetArgs(ts []Target) []string {
 	out := make([]string, len(ts))
 	for i, t := range ts {
-		out[i] = t.Dest
+		out[i] = t.Arg
 	}
 	return out
 }
@@ -27,40 +27,40 @@ func dests(ts []Target) []string {
 func TestParseAcceptsAndOrders(t *testing.T) {
 	input := "web1\n\n   \n# comment\n   # indented comment\nroot@web2.example.com\n\t\nssh://u@h:22\n[2001:db8::1]\n10.0.0.1\n"
 	want := []string{"web1", "root@web2.example.com", "ssh://u@h:22", "[2001:db8::1]", "10.0.0.1"}
-	if got := dests(parse(t, input)); !reflect.DeepEqual(got, want) {
+	if got := targetArgs(parse(t, input)); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
-// Every destination form upstream's test_05 accepts reaches ssh verbatim,
+// Every Target form upstream's test_05 accepts reaches ssh verbatim,
 // including ones that are not valid addresses: ssh is the judge of those.
-func TestParsePassesDestinationFormsThroughVerbatim(t *testing.T) {
+func TestParsePassesTargetFormsThroughVerbatim(t *testing.T) {
 	want := []string{
 		"alias", "user@host", "192.168.1.1", "user@192.168.1.1", "[2001:db8::1]",
 		"[2001:db8::2001:db8::11]", "ssh://user@host:2222", "ssh://[2001:db8::1]:22", "host.example.com",
 	}
-	if got := dests(parse(t, strings.Join(want, "\n")+"\n")); !reflect.DeepEqual(got, want) {
+	if got := targetArgs(parse(t, strings.Join(want, "\n")+"\n")); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
 func TestParseKeepsDuplicates(t *testing.T) {
 	want := []string{"a", "b", "a"}
-	if got := dests(parse(t, "a\nb\na\n")); !reflect.DeepEqual(got, want) {
+	if got := targetArgs(parse(t, "a\nb\na\n")); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
 func TestParseToleratesCRLFAndMissingFinalNewline(t *testing.T) {
 	want := []string{"a", "b", "c"}
-	if got := dests(parse(t, "a\r\nb\r\n# c\r\n\r\nc")); !reflect.DeepEqual(got, want) {
+	if got := targetArgs(parse(t, "a\r\nb\r\n# c\r\n\r\nc")); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
 func TestParseAcceptsLongLines(t *testing.T) {
 	long := strings.Repeat("a", 1<<20)
-	got := dests(parse(t, long+"\n# "+long+"\nx\n"))
+	got := targetArgs(parse(t, long+"\n# "+long+"\nx\n"))
 	if len(got) != 2 || got[0] != long || got[1] != "x" {
 		t.Errorf("long entry or long comment mishandled: %d entries", len(got))
 	}
@@ -71,7 +71,7 @@ func TestParseDerivesLabels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Target{{Dest: "dave@h.example.com", Label: "h"}}
+	want := []Target{{Arg: "dave@h.example.com", Label: "h"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}

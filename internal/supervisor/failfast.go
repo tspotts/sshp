@@ -5,7 +5,7 @@ import "github.com/tspotts/sshp/internal/output"
 // --fail-fast and Skipped Targets.
 //
 // Fail-fast closes the queue (closeQueue) once a Target has failed for good:
-// no new Target is handed to a worker, every Target already running or
+// no new Target is handed to a Slot, every Target already running or
 // between retries carries on to its end, and the Run exits 1 because of the
 // failure that closed the queue. Fail-fast never calls halt: halt cancels
 // retry delays and belongs to shutdown (shutdown.go), which also closes the queue.
@@ -33,7 +33,7 @@ import "github.com/tspotts/sshp/internal/output"
 func (s *Supervisor) closeQueue() { s.track.closeQueue() }
 
 // reportSkipped sends the Skipped listing for the Targets of results that
-// never started. Call it once every worker has returned.
+// never started. Call it once every Slot has finished.
 func (s *Supervisor) reportSkipped(results []TargetResult, events chan<- output.Event) {
 	var labels []string
 	for i, r := range results {

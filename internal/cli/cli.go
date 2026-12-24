@@ -62,7 +62,7 @@ func (c ColorMode) String() string {
 
 // Defaults for settings that have one.
 const (
-	defaultMaxJobs         = 50
+	defaultSlots           = 50
 	defaultMaxOutputLength = 1 << 20
 	defaultRetryDelay      = 2 * time.Second
 )
@@ -78,7 +78,7 @@ type Config struct {
 	Debug     bool // -d: debug output (to stderr)
 	DryRun    bool // -n: do not execute anything
 
-	MaxJobs         int // -m: concurrency cap (Slots)
+	Slots           int // -m: concurrency cap (Slots)
 	MaxOutputLength int // --max-output-length: per-Target join-mode buffer, bytes
 
 	Timeout    time.Duration // --timeout: per-Target limit, 0 means none
@@ -122,15 +122,15 @@ func usageErrorf(format string, a ...any) error {
 
 // flags holds the raw flag values before validation.
 type flags struct {
-	help, version                     bool
-	anonymous, group, join            bool
-	silent, exitCodes, debug, dryRun  bool
-	trim, quiet, failFast             bool
-	color, file, exec                 string
-	maxJobs, maxOutputLength, retries string
-	timeout, retryDelay               string
-	login, port                       string
-	options, identities               []string
+	help, version                    bool
+	anonymous, group, join           bool
+	silent, exitCodes, debug, dryRun bool
+	trim, quiet, failFast            bool
+	color, file, exec                string
+	slots, maxOutputLength, retries  string
+	timeout, retryDelay              string
+	login, port                      string
+	options, identities              []string
 }
 
 func newFlagSet(f *flags) *pflag.FlagSet {
@@ -149,7 +149,7 @@ func newFlagSet(f *flags) *pflag.FlagSet {
 	fs.StringArrayVarP(&f.identities, "identity", "i", nil, "")
 	fs.BoolVarP(&f.join, "join", "j", false, "")
 	fs.StringVarP(&f.login, "login", "l", "", "")
-	fs.StringVarP(&f.maxJobs, "max-jobs", "m", strconv.Itoa(defaultMaxJobs), "")
+	fs.StringVarP(&f.slots, "max-jobs", "m", strconv.Itoa(defaultSlots), "")
 	fs.BoolVarP(&f.dryRun, "dry-run", "n", false, "")
 	fs.StringArrayVarP(&f.options, "option", "o", nil, "")
 	fs.StringVarP(&f.port, "port", "p", "", "")
@@ -206,7 +206,7 @@ func Parse(args []string, stdin io.Reader, getenv func(string) string) (*Config,
 	}
 
 	var err error
-	if cfg.MaxJobs, err = parseInt("-m", f.maxJobs, 1); err != nil {
+	if cfg.Slots, err = parseInt("-m", f.slots, 1); err != nil {
 		return nil, err
 	}
 	if cfg.MaxOutputLength, err = parseInt("--max-output-length", f.maxOutputLength, 1); err != nil {

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/tspotts/sshp/internal/clock"
+	"github.com/tspotts/sshp/internal/testutil"
 )
 
 var epoch = time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -117,7 +118,7 @@ func TestRealClockTimerFires(t *testing.T) {
 	tm := c.NewTimer(time.Millisecond)
 	select {
 	case <-tm.C():
-	case <-time.After(10 * time.Second):
+	case <-time.After(testutil.DefaultDeadline):
 		t.Fatal("real timer never fired")
 	}
 	if c.Now().Before(before) {

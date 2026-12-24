@@ -11,16 +11,16 @@ import (
 
 func TestArgv(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		opts supervisor.Options
-		dest string
-		want []string
+		name   string
+		opts   supervisor.Options
+		target string
+		want   []string
 	}{
 		{
-			name: "minimal",
-			opts: supervisor.Options{Command: []string{"uptime"}},
-			dest: "h",
-			want: []string{"h", "uptime"},
+			name:   "minimal",
+			opts:   supervisor.Options{Command: []string{"uptime"}},
+			target: "h",
+			want:   []string{"h", "uptime"},
 		},
 		{
 			name: "fixed order whatever the field order",
@@ -28,12 +28,12 @@ func TestArgv(t *testing.T) {
 				Port: "22", Login: "u", Identities: []string{"a", "b"}, Quiet: true,
 				SSHOptions: []string{"X=1", "BatchMode=yes"}, Command: []string{"ls", "-l", "a b"},
 			},
-			dest: "ssh://h",
-			want: []string{"-o", "X=1", "-o", "BatchMode=yes", "-q", "-i", "a", "-i", "b", "-l", "u", "-p", "22", "ssh://h", "ls", "-l", "a b"},
+			target: "ssh://h",
+			want:   []string{"-o", "X=1", "-o", "BatchMode=yes", "-q", "-i", "a", "-i", "b", "-l", "u", "-p", "22", "ssh://h", "ls", "-l", "a b"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := supervisor.Argv(tc.opts, tc.dest); !slices.Equal(got, tc.want) {
+			if got := supervisor.Argv(tc.opts, tc.target); !slices.Equal(got, tc.want) {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
@@ -56,7 +56,7 @@ func TestArgvHasNoArgumentCaps(t *testing.T) {
 			t.Fatalf("%d of each: argv has %d entries, want %d", n, len(got), want)
 		}
 		if tail := got[len(got)-n-1:]; tail[0] != "h" || !slices.Equal(tail[1:], words) {
-			t.Errorf("%d of each: destination and remote words were not kept in order", n)
+			t.Errorf("%d of each: Target and remote words were not kept in order", n)
 		}
 	}
 }

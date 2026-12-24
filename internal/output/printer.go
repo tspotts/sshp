@@ -2,15 +2,14 @@
 // stdout and stderr, so nothing else ever writes to them and lines cannot
 // interleave mid-line.
 //
-// # Design (for later slices)
+// # Design
 //
 // The supervisor and the printer meet at a stream of Events. The supervisor
 // produces them from many goroutines; Printer.Run is the single consumer.
 // Line mode is rendered here, group mode (-g) in group.go and join mode (-j)
-// in join.go. Retry messages and skipped lists are further Event kinds and
-// further renderers behind (*Printer).handle; none of them changes the
-// supervisor's side of the
-// contract beyond sending more kinds of Event.
+// in join.go. Retry messages, skipped lists and status reports are further
+// Event kinds behind (*Printer).handle; a new kind of output is a new Event
+// kind and a renderer, never a new write path.
 //
 // The Skipped listing (KindSkipped, see skippedLine) is one such Event: sent
 // once, last, for the Targets that never started. It is sshp's own message, so
@@ -20,8 +19,8 @@
 // Presentation settings travel in Options. Colour is a Painter per stream
 // (see painter.go): a renderer never writes an escape code itself, it asks the
 // Painter, so -c, NO_COLOR and "stdout is not a terminal" work for every
-// renderer. Painter.Header is the "[label]" that group mode will put on a line
-// of its own and join mode will reuse for its host lists.
+// renderer. Painter.Header is the "[label]" that group mode puts on a line
+// of its own and join mode reuses for its lists of Labels.
 //
 // -e and -d are rendered from one KindExit Event, which carries the pid, exit
 // status, elapsed time and Attempt count; the supervisor always sends it and
@@ -39,7 +38,11 @@
 //     CR and UTF-8 survive. With colour on, the text and its newline are
 //     wrapped in the stream colour, as upstream does.
 //   - Child stdout goes to stdout and child stderr to stderr (green and red
-//     when coloured); upstream merged both onto stdout.
+//     when coloured), in line and group mode. Upstream put both on stdout; the
+//     decision issues (#5, #6, #12, #13) do not say whether that was to be
+//     kept, so this is a deliberate deviation that lets "sshp ... >out" and
+//     "2>err" separate the two. Join mode has one merged stream per Target
+//     and prints it on stdout.
 //   - Message events (sshp's own diagnostics about a Target, e.g. a spawn
 //     failure) go to stderr as "[label] text\n", labelled even under -a.
 //   - -e prints "[label] exited: N (T ms)" on stdout, always with the Label
@@ -47,7 +50,7 @@
 //     otherwise. T is whole milliseconds. Targets that never started (spawn
 //     failures) have no exit line; their diagnostic says why.
 //   - -d lines go to stderr, as "[sshp] <text>", for the startup summary
-//     (written by main with Painter.DebugLine), "<pid> <dest> spawned", and
+//     (written by main with Painter.DebugLine), "<pid> <target> spawned", and
 //     "<pid> <label> exited: N (T ms)". Upstream's -d replaced the -e line;
 //     here -d and -e both print, on different streams.
 //   - -s discards child output only. Diagnostics, -e and -d lines still print.

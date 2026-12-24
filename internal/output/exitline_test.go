@@ -20,7 +20,7 @@ func TestExitLineIsOnlyShownWithExitCodes(t *testing.T) {
 }
 
 func TestExitLineFormat(t *testing.T) {
-	// Upstream's -e line, uncoloured: "[host] exited: N (T ms)", on stdout.
+	// Upstream's -e line, uncoloured: "[label] exited: N (T ms)", on stdout.
 	stdout, stderr := run(t, output.Options{ExitCodes: true},
 		exited("web1", 10, 0, 1234*time.Millisecond, 1),
 		exited("web2", 11, 255, 7*time.Millisecond+900*time.Microsecond, 1),

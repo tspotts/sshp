@@ -43,18 +43,18 @@ import (
 //     Target and are written when they arrive, as in line mode. Nothing of a
 //     Target's own output is written before the Run ends.
 //
-// # Seams for later slices
+// # Retries and interrupts
 //
 // joinState holds one joinTarget per Target, indexed like Options.Targets
 // (JoinOptions.Labels), each in one of the three TargetStates. It is
 // driven by KindStart (a Target took a Slot), KindLine and KindDone.
 //
-//   - Retries (#18): join keeps only the final Attempt's output. The
+//   - Retries: join keeps only the final Attempt's output. The
 //     supervisor sends a KindAttempt Event (AttemptStart) before a retry
 //     Attempt's output; observe answers it with joinTarget.reset, which drops
 //     the buffer, hash and truncation flag and leaves the Target in flight.
 //     The retry notice itself is an ordinary KindMessage on stderr.
-//   - Interrupt (#20): an Interrupted Event makes the printer write
+//   - Interrupt: an Interrupted Event makes the printer write
 //     interruptedSummary instead of summary. A Target that shutdown
 //     terminated does not get a Done Event, so it is still InFlight at the
 //     end; Targets that never started are Unstarted. See interruptedSummary

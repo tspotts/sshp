@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// Label returns the display name for target.
+// Label returns the Label for target.
 //
 // Without trim the Label is the Target verbatim. With trim, a leading ssh://
 // and a leading user@ are dropped, and a DNS name is cut at its first dot

@@ -41,9 +41,9 @@ func (r *seqRand) Float64() float64 {
 
 // retryHarness is a harness on a fake clock with retries enabled and no
 // jitter (Rand 0.5), so delays are exactly RetryDelay * 2^(n-1).
-func retryHarness(t *testing.T, sc fakessh.Scenario, retries int, delay time.Duration, maxJobs int, names ...string) (*harness, *clock.Fake) {
+func retryHarness(t *testing.T, sc fakessh.Scenario, retries int, delay time.Duration, slots int, names ...string) (*harness, *clock.Fake) {
 	t.Helper()
-	h, clk := newTimedHarness(t, sc, 0, maxJobs, names...)
+	h, clk := newTimedHarness(t, sc, 0, slots, names...)
 	h.opts.Retries = retries
 	h.opts.RetryDelay = delay
 	h.opts.Rand = constRand(0.5)

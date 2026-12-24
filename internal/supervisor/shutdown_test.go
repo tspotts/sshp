@@ -517,7 +517,7 @@ func TestSignalWriteErrorWhileAnInterruptIsQueuedBehindAStalledPrinterDoesNotDea
 
 	var res supervisor.Result
 	var err error
-	within(t, 10*time.Second, "Run", func() { res, err = wait() })
+	within(t, testutil.DefaultDeadline, "Run", func() { res, err = wait() })
 	if !errors.Is(err, syscall.EPIPE) {
 		t.Fatalf("Run returned %v, want the EPIPE", err)
 	}

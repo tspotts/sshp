@@ -5,6 +5,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/tspotts/sshp/internal/testutil"
 )
 
 // The wiring from OS signals to the supervisor's two calls, with real
@@ -27,7 +29,7 @@ func TestSignalFirstShutdownSignalInterruptsAndLaterOnesForce(t *testing.T) {
 		t.Helper()
 		select {
 		case <-ch:
-		case <-time.After(10 * time.Second):
+		case <-time.After(testutil.DefaultDeadline):
 			t.Fatalf("timed out waiting for %s", what)
 		}
 	}
@@ -38,7 +40,7 @@ func TestSignalFirstShutdownSignalInterruptsAndLaterOnesForce(t *testing.T) {
 		if got != syscall.SIGHUP {
 			t.Errorf("interrupted with %v, want SIGHUP", got)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testutil.DefaultDeadline):
 		t.Fatal("timed out waiting for the first signal")
 	}
 	select {

@@ -91,7 +91,7 @@ is a subtest.
 
 | Upstream scenario | Test |
 |---|---|
-| `-m 2` really caps concurrency (FIFO gates upstream, fakessh gates here) | `e2e.TestConcurrencyMaxJobsCapsRunningTargets`, `supervisor.TestConcurrencyNeverExceedsMaxJobsAndTargetsStartInOrder`, `supervisor.TestConcurrencyChildThatClosesOutputButKeepsRunningKeepsItsSlot`, `supervisor.TestConcurrencyRetryKeepsItsSlot` |
+| `-m 2` really caps concurrency (FIFO gates upstream, fakessh gates here) | `e2e.TestConcurrencySlotsCapRunningTargets`, `supervisor.TestConcurrencyNeverExceedsSlotsAndTargetsStartInOrder`, `supervisor.TestConcurrencyChildThatClosesOutputButKeepsRunningKeepsItsSlot`, `supervisor.TestConcurrencyRetryKeepsItsSlot` |
 
 ### test_17_group
 

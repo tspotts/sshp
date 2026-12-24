@@ -298,7 +298,7 @@ func TestLargeOutputIsHandledWithoutLoss(t *testing.T) {
 	}
 }
 
-func TestConcurrencyMaxJobsCapsRunningTargets(t *testing.T) {
+func TestConcurrencySlotsCapRunningTargets(t *testing.T) {
 	names := []string{"a", "b", "c", "d", "e"}
 	sc := fakessh.Scenario{}
 	for _, n := range names {

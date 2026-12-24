@@ -11,12 +11,12 @@ import (
 	"github.com/tspotts/sshp/internal/testutil/fakessh"
 )
 
-// Hosts input and display names, through the real binary: -t, long comment
+// Hosts input and Labels, through the real binary: -t, long comment
 // lines, and a closed stdin.
 
-// destinations are the forms -t treats differently: DNS names are cut at the
+// targetForms are the forms -t treats differently: DNS names are cut at the
 // first dot, IP literals never are, and "user@" and "ssh://" are dropped.
-var destinations = []struct{ dest, trimmed string }{
+var targetForms = []struct{ arg, trimmed string }{
 	{"web1.example.com", "web1"},
 	{"deploy@web2.example.com", "web2"},
 	{"ssh://web3.example.com:2222", "web3"},
@@ -31,14 +31,14 @@ var destinations = []struct{ dest, trimmed string }{
 
 func TestTrimShortensDNSNamesButNotIPsAndDropsUserAndScheme(t *testing.T) {
 	sc := fakessh.Scenario{}
-	var dests []string
-	for _, d := range destinations {
-		sc[d.dest] = [][]fakessh.Step{{fakessh.Stdout("ok")}}
-		dests = append(dests, d.dest)
+	var targetArgs []string
+	for _, d := range targetForms {
+		sc[d.arg] = [][]fakessh.Step{{fakessh.Stdout("ok")}}
+		targetArgs = append(targetArgs, d.arg)
 	}
 	for _, trim := range []bool{true, false} {
 		env := testutil.NewEnv(t, fakesshBin, sc)
-		args := []string{"-m", "1", "-x", env.FakeSSH, "-f", hostsFile(t, dests...)}
+		args := []string{"-m", "1", "-x", env.FakeSSH, "-f", hostsFile(t, targetArgs...)}
 		if trim {
 			args = append(args, "-t")
 		}
@@ -47,17 +47,17 @@ func TestTrimShortensDNSNamesButNotIPsAndDropsUserAndScheme(t *testing.T) {
 			t.Fatalf("trim=%v: exit %d, stderr %q", trim, code, p.stderr.String())
 		}
 		var want strings.Builder
-		for _, d := range destinations {
-			label := d.dest
+		for _, d := range targetForms {
+			label := d.arg
 			if trim {
 				label = d.trimmed
 			}
 			want.WriteString("[" + label + "] ok\n")
 
-			// Only the display name changes: ssh is given the whole destination.
-			argv, err := env.State.Argv(d.dest, 1)
-			if err != nil || !strings.Contains(strings.Join(argv, " "), " "+d.dest+" cmd") {
-				t.Errorf("trim=%v: argv for %s is %q (%v)", trim, d.dest, argv, err)
+			// Only the Label changes: ssh is given the whole Target.
+			argv, err := env.State.Argv(d.arg, 1)
+			if err != nil || !strings.Contains(strings.Join(argv, " "), " "+d.arg+" cmd") {
+				t.Errorf("trim=%v: argv for %s is %q (%v)", trim, d.arg, argv, err)
 			}
 		}
 		if p.stdout.String() != want.String() {

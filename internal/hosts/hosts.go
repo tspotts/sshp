@@ -11,9 +11,9 @@ import (
 
 // Target is one entry from the hosts input, with the Label shown in output.
 type Target struct {
-	// Dest is the exact destination string handed to ssh.
-	Dest string
-	// Label is the display name derived from Dest (see Label).
+	// Arg is the exact string handed to ssh.
+	Arg string
+	// Label is shown in output, derived from Arg (see Label).
 	Label string
 }
 
@@ -39,7 +39,7 @@ func Parse(r io.Reader, trim bool) ([]Target, error) {
 				if err := validate(line); err != nil {
 					return nil, fmt.Errorf("hosts line %d: %w", n, err)
 				}
-				targets = append(targets, Target{Dest: line, Label: Label(line, trim)})
+				targets = append(targets, Target{Arg: line, Label: Label(line, trim)})
 			}
 		}
 		if err == io.EOF {

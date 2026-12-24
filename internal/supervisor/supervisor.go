@@ -1,16 +1,16 @@
 // Package supervisor runs one command against many Targets through ssh,
-// at most MaxJobs at a time, and feeds what happens to the output printer.
+// at most Slots at a time, and feeds what happens to the output printer.
 //
 // # Shape
 //
-// New resolves the ssh program once; Run executes the whole Run. MaxJobs
-// worker goroutines each pull Targets from an ordered queue (a worker is a
-// Slot) and run a Target's Attempts to completion with runTarget. Each child's
+// New resolves the ssh program once; Run executes the whole Run. One goroutine
+// per Slot (Options.Slots of them) pulls Targets from an ordered queue and
+// runs a Target's Attempts to completion with runTarget. Each child's
 // stdout and stderr are copied by two goroutines (os/exec's) into lineWriters,
 // which split lines and send output.Events on one channel. A single printer
 // goroutine (output.Printer) is the only writer of stdout and stderr.
 //
-// # Seams for later slices
+// # Seams
 //
 //   - Attempt and attemptResult describe one execution; runAttempt performs it,
 //     including its --timeout. runTarget is the only caller and the place for
@@ -20,17 +20,17 @@
 //     Everything that waits or measures time goes through s.clock (Now and
 //     timers; see package clock and its Fake), never the time package, so
 //     tests drive deadlines, the kill grace, retry delays and elapsed
-//     times (#21) without sleeping. The zero values mean the real ones.
+//     times without sleeping. The zero values mean the real ones.
 //   - escalate (escalate.go) is the one SIGTERM-then-SIGKILL implementation,
 //     shared by a timeout and by shutdown.
 //   - The Supervisor value is the handle for Interrupt and Force (shutdown.go)
-//     and Status and Snapshot (progress.go, #21): it owns the shared state (queue,
+//     and Status and Snapshot (progress.go): it owns the shared state (queue,
 //     running children, progress).
 //   - Everything user-visible leaves as an output.Event, so new output (exit
 //     lines, retry notices, skipped lists) is a new Event kind and not a new
 //     write path.
 //   - Result.Targets is indexed like Options.Targets, so Skipped Targets
-//     (#19) are the entries that were never started.
+//     are the entries that were never started.
 //
 // # Unspecified choices made here
 //
@@ -60,7 +60,7 @@
 //     childExitCode in status.go).
 //   - A timeout (Options.Timeout, 0 = none) is a deadline per Attempt on the
 //     injected clock, set the moment the child has been started. Slot queueing
-//     and, later, retry delays are outside it by construction: the timer lives
+//     and retry delays are outside it by construction: the timer lives
 //     inside runAttempt. When it fires, a Message "timed out after <d>" goes to
 //     stderr at once (so the user sees why the Target is being stopped, even if
 //     the child is slow to die), and escalate runs. <d> is the configured
@@ -84,7 +84,7 @@
 //     Target failure. Every Start error is therefore treated that way, so
 //     running out of file descriptors fails the Targets that hit it (exit 1)
 //     instead of ending the Run with exit 3.
-//   - Each Target that gets a child also sends an output.Debug "<pid> <dest>
+//   - Each Target that gets a child also sends an output.Debug "<pid> <target>
 //     spawned" Event and, after all its output, one output.Exit Event
 //     (pid, status, elapsed from first spawn to last reap, Attempt count).
 //     The printer shows them only for -d and -e. Spawn failures send no Exit.
@@ -148,8 +148,8 @@ type Options struct {
 	Command []string
 
 	Targets []hosts.Target
-	// MaxJobs is the number of Slots; it must be at least 1.
-	MaxJobs int
+	// Slots is the number of Slots; it must be at least 1.
+	Slots int
 
 	Stdout, Stderr io.Writer
 	// Output is how the printer presents the Run (colour, -a, -s, -e, -d).
@@ -201,10 +201,10 @@ const ForceDrain = 250 * time.Millisecond
 // after ssh exited, for its output to reach end of file.
 const DefaultWaitDelay = 2 * time.Second
 
-// Argv returns the arguments for ssh to run Options.Command on dest:
-// [-o...] [-q] [-i] [-l] [-p] dest command...
-func Argv(o Options, dest string) []string {
-	argv := append(BaseArgv(o), dest)
+// Argv returns the arguments for ssh to run Options.Command on target:
+// [-o...] [-q] [-i] [-l] [-p] target command...
+func Argv(o Options, target string) []string {
+	argv := append(BaseArgv(o), target)
 	return append(argv, o.Command...)
 }
 
@@ -293,8 +293,8 @@ type Supervisor struct {
 
 // New validates o and resolves its program with exec.LookPath.
 func New(o Options) (*Supervisor, error) {
-	if o.MaxJobs < 1 {
-		return nil, fmt.Errorf("supervisor: MaxJobs must be at least 1, got %d", o.MaxJobs)
+	if o.Slots < 1 {
+		return nil, fmt.Errorf("supervisor: Slots must be at least 1, got %d", o.Slots)
 	}
 	path, err := exec.LookPath(o.Program)
 	if err != nil {
@@ -331,7 +331,7 @@ func (s *Supervisor) Run() (Result, error) {
 
 	results := make([]TargetResult, len(s.opts.Targets))
 	var wg sync.WaitGroup
-	for range min(s.opts.MaxJobs, len(s.opts.Targets)) {
+	for range min(s.opts.Slots, len(s.opts.Targets)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -401,7 +401,7 @@ type attemptResult struct {
 }
 
 // runTarget occupies a Slot for the Target's whole life: all its Attempts and
-// the delays between them. Today a Target has exactly one Attempt. A timed-out
+// the delays between them (see retry.go). A timed-out
 // Attempt is final: the remote command may have run, so it is never retried.
 func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.Event) TargetResult {
 	n := s.running.Add(1)
@@ -442,7 +442,7 @@ func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.E
 // runAttempt spawns the child for a and returns once it has exited and its
 // output has been fully handed to the printer.
 func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptResult {
-	cmd := exec.Command(s.program, Argv(s.opts, a.Target.Dest)...)
+	cmd := exec.Command(s.program, Argv(s.opts, a.Target.Arg)...)
 	cmd.Env = s.opts.Env // Stdin is left nil: /dev/null
 	send := func(e output.Event) { s.put(events, e) }
 	stdout := &lineWriter{label: a.Target.Label, target: a.Index, stream: output.Stdout, send: send}
@@ -465,7 +465,7 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 		return attemptResult{exitCode: -1, err: err}
 	}
 	pid := cmd.Process.Pid
-	s.put(events, output.Debug(fmt.Sprintf("%d %s spawned", pid, a.Target.Dest)))
+	s.put(events, output.Debug(fmt.Sprintf("%d %s spawned", pid, a.Target.Arg)))
 
 	// Wait in the background so the deadline can be selected against it. exited
 	// is closed once the process is gone and its output drained; err is

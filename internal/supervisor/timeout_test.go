@@ -15,9 +15,9 @@ import (
 var epoch = time.Date(2030, 6, 1, 12, 0, 0, 0, time.UTC)
 
 // timed is a harness whose supervisor runs on a fake clock with a timeout.
-func newTimedHarness(t *testing.T, sc fakessh.Scenario, timeout time.Duration, maxJobs int, names ...string) (*harness, *clock.Fake) {
+func newTimedHarness(t *testing.T, sc fakessh.Scenario, timeout time.Duration, slots int, names ...string) (*harness, *clock.Fake) {
 	t.Helper()
-	h := newHarness(t, sc, maxJobs, names...)
+	h := newHarness(t, sc, slots, names...)
 	clk := clock.NewFake(epoch)
 	h.opts.Clock = clk
 	h.opts.Timeout = timeout

@@ -24,7 +24,7 @@
 //	]}
 //
 // Build scenarios in Go with the Step constructors (Stdout, Exit, Gate, ...);
-// later slices add Steps by adding a case to (*runner).step and a
+// new Steps are added by adding a case to (*runner).step and a
 // constructor, nothing else changes. The current Steps are stdout, stderr,
 // write (raw text, no newline), generate (count numbered lines, optionally
 // padded to make them long), sleep, exit, gate, stdin (report whether stdin

@@ -18,7 +18,7 @@ import (
 //
 // Unspecified choices made here:
 //
-//   - A Target counts as running from the moment its worker takes it (it holds
+//   - A Target counts as running from the moment a Slot takes it (it holds
 //     a Slot) until its last Attempt has ended, retry delays included, so the
 //     counts always add up: pending + running + ok + failed is the number of
 //     Targets. Pending ones are queued behind the -m cap. Once the queue is
@@ -47,7 +47,7 @@ type tracker struct {
 	interrupted int          // Targets that a shutdown terminated
 	dropped     int          // Targets taken, then not started because a shutdown began
 	next        int          // id of the next Target to start
-	taken       int          // Targets handed to a worker, which is the next input index
+	taken       int          // Targets handed to a Slot, which is the next input index
 	closed      bool         // the queue is closed: no Target will be handed out
 	running     []runningRow // in start order
 }
@@ -92,7 +92,7 @@ func (tr *tracker) start(label string, now time.Time) int {
 	return id
 }
 
-// drop records that a Target a worker had taken was not started after all,
+// drop records that a Target a Slot had taken was not started after all,
 // because a shutdown began in between. It counts as skipped, like the ones
 // nobody took.
 func (tr *tracker) drop() {

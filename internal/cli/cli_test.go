@@ -39,12 +39,12 @@ func TestDefaults(t *testing.T) {
 	want := &Config{
 		Mode:            ModeLine,
 		Color:           ColorAuto,
-		MaxJobs:         50,
+		Slots:           50,
 		Exec:            "ssh",
 		SSHOptions:      []string{"BatchMode=yes"},
 		MaxOutputLength: 1 << 20,
 		RetryDelay:      2 * time.Second,
-		Targets:         []hosts.Target{{Dest: "h1", Label: "h1"}, {Dest: "h2", Label: "h2"}},
+		Targets:         []hosts.Target{{Arg: "h1", Label: "h1"}, {Arg: "h2", Label: "h2"}},
 		Command:         []string{"uname", "-a"},
 	}
 	if !reflect.DeepEqual(cfg, want) {
@@ -55,7 +55,7 @@ func TestDefaults(t *testing.T) {
 func TestFlagParsing(t *testing.T) {
 	t.Run("bundled shorts and attached values", func(t *testing.T) {
 		cfg := mustParse(t, "h\n", "-ae", "-m10", "-n", "-dst", "cmd")
-		if !cfg.Anonymous || !cfg.ExitCodes || cfg.MaxJobs != 10 || !cfg.DryRun ||
+		if !cfg.Anonymous || !cfg.ExitCodes || cfg.Slots != 10 || !cfg.DryRun ||
 			!cfg.Debug || !cfg.Silent {
 			t.Errorf("flags not applied: %+v", cfg)
 		}
@@ -65,7 +65,7 @@ func TestFlagParsing(t *testing.T) {
 	})
 	t.Run("bundle ending in a value flag", func(t *testing.T) {
 		cfg := mustParse(t, "h\n", "-am", "7", "cmd")
-		if !cfg.Anonymous || cfg.MaxJobs != 7 {
+		if !cfg.Anonymous || cfg.Slots != 7 {
 			t.Errorf("got %+v", cfg)
 		}
 	})
@@ -91,7 +91,7 @@ func TestFlagParsing(t *testing.T) {
 		cfg := mustParse(t, "h\n", "--anonymous", "--group", "--max-jobs=3", "--color", "on",
 			"--identity", "k", "--option", "A=1", "--login=u", "--port", "22", "--quiet",
 			"--exec", "x", "--exit-codes", "--silent", "--debug", "--dry-run", "--trim", "cmd")
-		if cfg.Mode != ModeGroup || cfg.MaxJobs != 3 || cfg.Color != ColorOn || cfg.Login != "u" ||
+		if cfg.Mode != ModeGroup || cfg.Slots != 3 || cfg.Color != ColorOn || cfg.Login != "u" ||
 			cfg.Port != "22" || !cfg.Quiet || cfg.Exec != "x" || !cfg.ExitCodes || !cfg.Silent ||
 			!cfg.Debug || !cfg.DryRun || !cfg.Anonymous {
 			t.Errorf("got %+v", cfg)
@@ -234,8 +234,8 @@ func TestHostsFromFile(t *testing.T) {
 	// stdin is deliberately different: -f must win.
 	cfg := mustParse(t, "ignored\n", "-t", "-f", path, "cmd")
 	want := []hosts.Target{
-		{Dest: "web1.example.com", Label: "web1"},
-		{Dest: "root@db1.example.com", Label: "db1"},
+		{Arg: "web1.example.com", Label: "web1"},
+		{Arg: "root@db1.example.com", Label: "db1"},
 	}
 	if !reflect.DeepEqual(cfg.Targets, want) {
 		t.Errorf("targets = %+v, want %+v", cfg.Targets, want)
@@ -244,7 +244,7 @@ func TestHostsFromFile(t *testing.T) {
 
 func TestHostsFromStdinWhenFileIsDash(t *testing.T) {
 	cfg := mustParse(t, "from-stdin\n", "-f", "-", "cmd")
-	if len(cfg.Targets) != 1 || cfg.Targets[0].Dest != "from-stdin" {
+	if len(cfg.Targets) != 1 || cfg.Targets[0].Arg != "from-stdin" {
 		t.Errorf("targets = %+v", cfg.Targets)
 	}
 }
@@ -281,11 +281,11 @@ func TestColor(t *testing.T) {
 // and one past it was not (the overflow row of its test_00).
 func TestLimitsAcceptTheUpstreamMaximum(t *testing.T) {
 	cfg := mustParse(t, "h\n", "-m", "2147483647", "--max-output-length", "2147483647", "cmd")
-	if cfg.MaxJobs != 2147483647 || cfg.MaxOutputLength != 2147483647 {
-		t.Errorf("got MaxJobs=%d MaxOutputLength=%d", cfg.MaxJobs, cfg.MaxOutputLength)
+	if cfg.Slots != 2147483647 || cfg.MaxOutputLength != 2147483647 {
+		t.Errorf("got Slots=%d MaxOutputLength=%d", cfg.Slots, cfg.MaxOutputLength)
 	}
-	if cfg := mustParse(t, "h\n", "-m", "1", "cmd"); cfg.MaxJobs != 1 {
-		t.Errorf("MaxJobs = %d", cfg.MaxJobs)
+	if cfg := mustParse(t, "h\n", "-m", "1", "cmd"); cfg.Slots != 1 {
+		t.Errorf("Slots = %d", cfg.Slots)
 	}
 }
 

@@ -41,7 +41,7 @@ func TestMain(m *testing.M) {
 func targets(names ...string) []hosts.Target {
 	var ts []hosts.Target
 	for _, n := range names {
-		ts = append(ts, hosts.Target{Dest: n, Label: n})
+		ts = append(ts, hosts.Target{Arg: n, Label: n})
 	}
 	return ts
 }
@@ -55,14 +55,14 @@ type harness struct {
 	stderr bytes.Buffer
 }
 
-func newHarness(t *testing.T, sc fakessh.Scenario, maxJobs int, names ...string) *harness {
+func newHarness(t *testing.T, sc fakessh.Scenario, slots int, names ...string) *harness {
 	t.Helper()
 	h := &harness{Env: testutil.NewEnv(t, fakesshBin, sc)}
 	h.opts = supervisor.Options{
 		Program: fakesshBin,
 		Command: []string{"uname", "-a"},
 		Targets: targets(names...),
-		MaxJobs: maxJobs,
+		Slots:   slots,
 		Env:     h.Environ(),
 	}
 	h.opts.Stdout, h.opts.Stderr = &h.stdout, &h.stderr
@@ -248,21 +248,21 @@ func TestSpawnFailureOfOneTargetIsATargetFailure(t *testing.T) {
 	}
 }
 
-func TestConcurrencyNeverExceedsMaxJobsAndTargetsStartInOrder(t *testing.T) {
-	const maxJobs = 3
+func TestConcurrencyNeverExceedsSlotsAndTargetsStartInOrder(t *testing.T) {
+	const slots = 3
 	names := []string{"t1", "t2", "t3", "t4", "t5", "t6", "t7"}
 	sc := fakessh.Scenario{}
 	for _, n := range names {
 		sc[n] = [][]fakessh.Step{{fakessh.Gate(), fakessh.Stdout("ran")}}
 	}
-	h := newHarness(t, sc, maxJobs, names...)
+	h := newHarness(t, sc, slots, names...)
 	wait := h.start(t)
 
 	// The started set is always a prefix of the input order, and its size is
-	// exactly the Slots in use (never more than maxJobs).
-	h.WaitStarted(names[:maxJobs]...)
+	// exactly the Slots in use (never more than slots).
+	h.WaitStarted(names[:slots]...)
 	for released := 0; released < len(names); released++ {
-		wantStarted := min(released+maxJobs, len(names))
+		wantStarted := min(released+slots, len(names))
 		h.WaitStarted(names[:wantStarted]...)
 		if got := h.StartedCount(); got != wantStarted {
 			t.Fatalf("after %d releases %d Targets started, want %d", released, got, wantStarted)
@@ -273,8 +273,8 @@ func TestConcurrencyNeverExceedsMaxJobsAndTargetsStartInOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.PeakRunning != maxJobs {
-		t.Errorf("PeakRunning=%d, want %d", res.PeakRunning, maxJobs)
+	if res.PeakRunning != slots {
+		t.Errorf("PeakRunning=%d, want %d", res.PeakRunning, slots)
 	}
 }
 
@@ -436,9 +436,9 @@ func TestOutputOptionsApplyToChildOutput(t *testing.T) {
 	}
 }
 
-func joinHarness(t *testing.T, sc fakessh.Scenario, maxJobs int, names ...string) *harness {
+func joinHarness(t *testing.T, sc fakessh.Scenario, slots int, names ...string) *harness {
 	t.Helper()
-	h := newHarness(t, sc, maxJobs, names...)
+	h := newHarness(t, sc, slots, names...)
 	h.opts.Output.Join = &output.JoinOptions{Labels: names, MaxOutput: 1 << 20}
 	return h
 }

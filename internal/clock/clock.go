@@ -2,7 +2,7 @@
 //
 // The supervisor never calls time.Now or time.NewTimer directly. It asks a
 // Clock, so tests can run deadlines (--timeout), the SIGTERM-to-SIGKILL
-// escalation, retry delays (#18) and elapsed times in status reports (#21)
+// escalation, retry delays and elapsed times in status reports
 // deterministically with Fake instead of with sleeps.
 //
 // The interface is deliberately the smallest that those uses need. There is
