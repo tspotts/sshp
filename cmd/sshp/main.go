@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/tspotts/sshp/internal/cli"
@@ -18,6 +19,7 @@ import (
 var version = "dev"
 
 func main() {
+	disableSIGPIPEDeath()
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv))
 }
 
@@ -114,6 +116,15 @@ func execute(cfg *cli.Config, stdout, stderr io.Writer) int {
 		finished()
 		return supervisor.ExitOK
 	}
+	// A write error that is EPIPE (stdout or stderr closed, as in
+	// "sshp ... | head -1") takes the SIGTERM path, silently: Interrupt with
+	// SIGPIPE. sup is set before Run starts the printer, which calls this.
+	var sup *supervisor.Supervisor
+	supOpts.OnWriteError = func(err error) {
+		if errors.Is(err, syscall.EPIPE) {
+			sup.Interrupt(syscall.SIGPIPE)
+		}
+	}
 	sup, err := supervisor.New(supOpts)
 	if err != nil {
 		fmt.Fprintf(stderr, "sshp: %v\n", err)
@@ -122,10 +133,16 @@ func execute(cfg *cli.Config, stdout, stderr io.Writer) int {
 	// SIGUSR1 (and SIGINFO on macOS) print a status report to stderr and let
 	// the Run carry on.
 	defer handleStatusSignals(sup.Status)()
+	// The first SIGINT, SIGTERM or SIGHUP shuts the Run down gracefully; any
+	// signal after it kills what is left at once.
+	defer handleShutdownSignals(sup.Interrupt, sup.Force)()
 	res, err := sup.Run()
-	if err != nil {
+	switch {
+	case errors.Is(err, syscall.EPIPE):
+		// Nobody reads the output any more: exit 4, quietly.
+	case err != nil:
 		fmt.Fprintf(stderr, "sshp: %v\n", err)
-	} else {
+	default:
 		finished()
 	}
 	return supervisor.ExitCode(res, err)

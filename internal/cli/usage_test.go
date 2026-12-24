@@ -29,3 +29,11 @@ func TestUsageDocumentsTheAmbiguityOf255(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageDocumentsInterrupting(t *testing.T) {
+	for _, want := range []string{"SIGINT", "SIGTERM", "SIGHUP", "SIGKILL", "exits 4", "3s"} {
+		if !strings.Contains(Usage, want) {
+			t.Errorf("usage does not mention %q", want)
+		}
+	}
+}

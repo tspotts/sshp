@@ -84,6 +84,14 @@ RETRIES:
   such a command may run more than once; do not use --retries with commands
   that are unsafe to repeat.
 
+INTERRUPTING:
+  The first SIGINT (Ctrl-C), SIGTERM or SIGHUP starts no new hosts, cancels
+  retry delays, sends SIGTERM to every running ssh, prints what they still
+  write, lists the hosts never started and exits 4. A second signal sends
+  SIGKILL to what is left. An ssh that has not exited 3s after SIGTERM is sent
+  SIGKILL anyway. A closed stdout ("sshp ... | head -1") does the same,
+  quietly. Exit status 4 wins over 1; 3 (internal error) wins over both.
+
 Options end at the first non-option word, or at --; everything after is the
 remote command.
 `
