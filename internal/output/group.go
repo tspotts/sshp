@@ -35,7 +35,7 @@ type groupState struct {
 
 // groupLine renders one line of child output in group mode.
 func (p *Printer) groupLine(e Event) error {
-	w, paint, color := io.Writer(p.stdout), p.opts.Stdout, ColorGreen
+	w, paint, color := p.stdout, p.opts.Stdout, ColorGreen
 	if e.Stream == Stderr {
 		w, paint, color = p.stderr, p.opts.Stderr, ColorRed
 	}
