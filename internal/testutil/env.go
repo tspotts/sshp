@@ -92,6 +92,16 @@ func (e *Env) Release(targets ...string) {
 	}
 }
 
+// ReleaseHolders lets the pipe-holding grandchildren of targets exit.
+func (e *Env) ReleaseHolders(targets ...string) {
+	e.t.Helper()
+	for _, target := range targets {
+		if err := e.State.ReleaseHolder(target); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+}
+
 // StartedCount is how many gates have been reached so far.
 func (e *Env) StartedCount() int { return len(e.State.Started()) }
 

@@ -6,6 +6,9 @@
 //
 //   - Synchronise with gates (fakessh "gate" steps) and WaitFor, never with
 //     fixed sleeps.
+//   - Time is injected: give the supervisor a clock.Fake, WaitFor its Pending
+//     timers to reach the count the test expects, then Advance. Advancing
+//     before the timer exists would miss it, so never skip the wait.
 //   - Every test that starts children builds an Env with NewEnv. Its cleanup
 //     fails the test, and kills the child, if any recorded pid outlives it.
 //   - Binaries are built once in TestMain via BuildFakeSSH / BuildSSHP.

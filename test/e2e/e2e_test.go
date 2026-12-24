@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -294,5 +295,81 @@ func TestConcurrencyMaxJobsCapsRunningTargets(t *testing.T) {
 	}
 	if got := strings.Join(sortedLines(p.stdout.String()), "|"); got != "[a] ran|[b] ran|[c] ran|[d] ran|[e] ran" {
 		t.Errorf("stdout %q", p.stdout.String())
+	}
+}
+
+func TestConcurrencyLeakedPipeHolderCannotWedgeTheRun(t *testing.T) {
+	env := testutil.NewEnv(t, fakesshBin, fakessh.Scenario{
+		"leaky": {{fakessh.Stdout("done"), fakessh.HoldPipe()}},
+		"next":  {{fakessh.Stdout("also done")}},
+	})
+	began := time.Now()
+	p := start(t, env, "", "-x", env.FakeSSH, "-m", "1", "-f", hostsFile(t, "leaky", "next"), "cmd")
+	if code := p.wait(t); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, p.stderr.String())
+	}
+	if elapsed := time.Since(began); elapsed > 6*time.Second {
+		t.Errorf("Run took %v, want about 2s", elapsed)
+	}
+	if got := strings.Join(sortedLines(p.stdout.String()), "|"); got != "[leaky] done|[next] also done" {
+		t.Errorf("stdout %q", p.stdout.String())
+	}
+	if !strings.HasPrefix(p.stderr.String(), "[leaky] ") || !strings.Contains(p.stderr.String(), "abandon") {
+		t.Errorf("stderr %q", p.stderr.String())
+	}
+}
+
+func TestChildKilledBySignalExitsOne(t *testing.T) {
+	env := testutil.NewEnv(t, fakesshBin, fakessh.Scenario{"h": {{fakessh.DieBySignal(syscall.SIGKILL)}}})
+	p := start(t, env, "", "-x", env.FakeSSH, "-f", hostsFile(t, "h"), "cmd")
+	if code := p.wait(t); code != 1 {
+		t.Errorf("exit %d, want 1", code)
+	}
+}
+
+func TestTimeoutTerminatesASlowTargetAndExitsOne(t *testing.T) {
+	env := testutil.NewEnv(t, fakesshBin, fakessh.Scenario{
+		"fast": {{fakessh.Stdout("ok")}},
+		"hung": {{fakessh.Stdout("starting"), fakessh.Gate(), fakessh.Stdout("never")}},
+	})
+	p := start(t, env, "", "--timeout", "200ms", "-x", env.FakeSSH, "-f", hostsFile(t, "fast", "hung"), "cmd")
+	if code := p.wait(t); code != 1 {
+		t.Fatalf("exit %d, want 1; stderr %q", code, p.stderr.String())
+	}
+	if got := strings.Join(sortedLines(p.stdout.String()), "|"); got != "[fast] ok|[hung] starting" {
+		t.Errorf("stdout %q", p.stdout.String())
+	}
+	if p.stderr.String() != "[hung] timed out after 200ms\n" {
+		t.Errorf("stderr %q", p.stderr.String())
+	}
+	if got := strings.Join(env.State.Signals("hung", 1), ","); got != "SIGTERM" {
+		t.Errorf("signals %q, want SIGTERM", got)
+	}
+	if got := env.State.Attempts("hung"); got != 1 {
+		t.Errorf("%d Attempts, a timeout must not be retried", got)
+	}
+}
+
+func TestTimeoutThatIsNotReachedChangesNothing(t *testing.T) {
+	env := testutil.NewEnv(t, fakesshBin, fakessh.Scenario{"h": {{fakessh.Stdout("ok")}}})
+	p := start(t, env, "", "--timeout", "1h", "-x", env.FakeSSH, "-f", hostsFile(t, "h"), "cmd")
+	if code := p.wait(t); code != 0 || p.stdout.String() != "[h] ok\n" || p.stderr.Len() != 0 {
+		t.Errorf("exit %d stdout %q stderr %q", code, p.stdout.String(), p.stderr.String())
+	}
+}
+
+func TestInvalidTimeoutIsAUsageError(t *testing.T) {
+	env := testutil.NewEnv(t, fakesshBin, fakessh.Scenario{"h": {{}}})
+	for _, v := range []string{"soon", "5", "-1s", ""} {
+		p := start(t, env, "", "--timeout", v, "-x", env.FakeSSH, "-f", hostsFile(t, "h"), "cmd")
+		if code := p.wait(t); code != 2 {
+			t.Errorf("--timeout %q: exit %d, want 2", v, code)
+		}
+		if !strings.Contains(p.stderr.String(), "--timeout") || p.stdout.Len() != 0 {
+			t.Errorf("--timeout %q: stdout %q stderr %q", v, p.stdout.String(), p.stderr.String())
+		}
+	}
+	if env.State.Attempts("h") != 0 {
+		t.Error("an Attempt started")
 	}
 }

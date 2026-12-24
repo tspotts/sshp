@@ -69,6 +69,7 @@ func execute(cfg *cli.Config, stdout, stderr io.Writer) int {
 		Silent:    cfg.Silent,
 		ExitCodes: cfg.ExitCodes,
 		Debug:     cfg.Debug,
+		Group:     cfg.Mode == cli.ModeGroup,
 	}
 	if cfg.Mode == cli.ModeJoin {
 		labels := make([]string, len(cfg.Targets))
@@ -87,6 +88,7 @@ func execute(cfg *cli.Config, stdout, stderr io.Writer) int {
 		Command:    cfg.Command,
 		Targets:    cfg.Targets,
 		MaxJobs:    cfg.MaxJobs,
+		Timeout:    cfg.Timeout,
 		Stdout:     stdout,
 		Stderr:     stderr,
 		Output:     opts,

@@ -1,0 +1,49 @@
+package output
+
+import "io"
+
+// Group mode (-g): a header "[label]" on a line of its own is printed
+// whenever the Target producing output differs from the one whose output was
+// printed last, and the lines themselves carry no prefix. Interleaving
+// Targets therefore repeat their headers (upstream's test_17: [host-1],
+// [host-2], [host-1], [host-2]). With -a there are no headers at all and the
+// output is the bare lines.
+//
+// Unspecified choices made here:
+//
+//   - Child stdout and stderr go to different streams (see the package doc),
+//     so each stream keeps its own "current Target": a header is printed on a
+//     stream when the last header written to that stream was another
+//     Target's. Redirecting either stream alone still gives a readable group
+//     listing. On a terminal this means a Target that writes to both streams
+//     gets a header on each, where upstream (one merged stream) printed one.
+//   - Only child output (KindLine) starts or ends a group. Diagnostics, -e
+//     and -d lines name their Target themselves and leave the current
+//     Target alone; the lines they are printed between keep their header.
+//   - -s prints no child output, so it prints no headers.
+//   - A header and the line that caused it are written with one Write call.
+//   - Upstream inserted a newline before a header when the previous chunk did
+//     not end in one, and (on main, after v1.1.5) ended the output with one.
+//     The printer receives whole lines and always ends them with a newline,
+//     so both hold by construction and there is no state for it.
+type groupState struct {
+	// last is the Label of the Target whose header was last written to each
+	// stream, valid once headed is set.
+	last   [2]string
+	headed [2]bool
+}
+
+// groupLine renders one line of child output in group mode.
+func (p *Printer) groupLine(e Event) error {
+	w, paint, color := p.stdout, p.opts.Stdout, ColorGreen
+	if e.Stream == Stderr {
+		w, paint, color = p.stderr, p.opts.Stderr, ColorRed
+	}
+	line := paint.Paint(color, e.Text+"\n")
+	if !p.opts.Anonymous && (!p.group.headed[e.Stream] || p.group.last[e.Stream] != e.Label) {
+		p.group.last[e.Stream], p.group.headed[e.Stream] = e.Label, true
+		line = paint.Header(e.Label) + "\n" + line
+	}
+	_, err := io.WriteString(w, line)
+	return err
+}

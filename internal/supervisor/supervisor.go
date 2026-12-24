@@ -12,11 +12,17 @@
 //
 // # Seams for later slices
 //
-//   - Attempt and attemptResult describe one execution; runAttempt performs it.
-//     runTarget is the only caller and the place for the Attempt loop: retries
-//     (#18) wrap runAttempt there, keeping the Slot, and timeouts and the
-//     injected clock (#16) go into runAttempt and Options. Options is where
-//     Clock and Rand injection will be added; the zero value means real time.
+//   - Attempt and attemptResult describe one execution; runAttempt performs it,
+//     including its --timeout. runTarget is the only caller and the place for
+//     the Attempt loop: retries (#18) wrap runAttempt there, keeping the Slot,
+//     and must not retry an attemptResult with timedOut set.
+//   - Options.Clock and Options.Rand are the injected time and randomness.
+//     Everything that waits or measures time goes through s.clock (Now and
+//     timers; see package clock and its Fake), never the time package, so
+//     tests drive deadlines, the kill grace, retry delays (#18) and elapsed
+//     times (#21) without sleeping. The zero values mean the real ones.
+//   - escalate (escalate.go) is the one SIGTERM-then-SIGKILL implementation,
+//     shared by a timeout and by shutdown (#20).
 //   - The Supervisor value is the handle for Interrupt, Force and Status
 //     (#20, #21): it will own the shared state (queue, running children).
 //   - Everything user-visible leaves as an output.Event, so new output (exit
@@ -35,15 +41,36 @@
 //     process environment.
 //   - Children's stdin is nil, which os/exec connects to /dev/null.
 //   - A child is waited for with cmd.Wait, which returns once the process has
-//     exited and both pipes reached EOF. That is the Slot-release rule; bounding
-//     the drain of leaked pipes (WaitDelay) is #15's job.
+//     exited and both pipes reached EOF: that is the Slot-release rule. A child
+//     that closes its pipes but keeps running therefore keeps its Slot. The
+//     drain is bounded by cmd.WaitDelay (DefaultWaitDelay, 2s): when a leaked
+//     pipe holder (a ControlMaster, say) keeps a pipe open past that, os/exec
+//     closes it, the Slot is freed and a "[label] warning: ..." Message about
+//     the abandoned pipe goes to stderr. Whether a pipe was abandoned is
+//     judged by lineWriter.ReadFrom seeing EOF, not by the exit status, so the
+//     warning also appears when ssh failed. The Target's result is still the
+//     child's own exit status.
 //   - stdout and stderr are separate streams, so their relative order within
 //     one Target is not guaranteed, except in join mode (Output.Join set),
-//     where both go down one pipe and arrive as one stream in write order. Output lines of different Targets arrive
-//     in no particular order. Line order within one stream is preserved.
+//     where both go down one pipe and arrive as one stream in write order.
+//     Output lines of different Targets arrive in no particular order. Line order within one stream is preserved.
 //   - A final line without a newline is completed. Lines are never truncated.
-//   - Death by signal is a Target failure with ExitCode -1 (as os/exec reports
-//     it); #15 turns that into 128+signal.
+//   - Death by signal is a Target failure with ExitCode 128+signal (see
+//     childExitCode in status.go).
+//   - A timeout (Options.Timeout, 0 = none) is a deadline per Attempt on the
+//     injected clock, set the moment the child has been started. Slot queueing
+//     and, later, retry delays are outside it by construction: the timer lives
+//     inside runAttempt. When it fires, a Message "timed out after <d>" goes to
+//     stderr at once (so the user sees why the Target is being stopped, even if
+//     the child is slow to die), and escalate runs. <d> is the configured
+//     duration with trailing zero units dropped: 200ms, 30s, 1m30s, 2m. The
+//     Attempt then ends like any other (when the child has exited and its output
+//     is drained); TargetResult.TimedOut is set, and the Target is failed
+//     whatever the exit status, including 0 after a handled SIGTERM. If the
+//     child exits at the same moment as the deadline, the exit wins.
+//   - Options.Rand is any value with Float64() float64, in [0,1): both
+//     *rand.Rand of math/rand/v2 and a test's constant satisfy it. Nothing
+//     uses it before #18 (retry jitter); nil means the package-level source.
 //   - A spawn failure is a Target failure: a Message "failed to start <prog>:
 //     <err>" on stderr, TargetResult.Err set, ExitCode -1.
 //   - Each Target that gets a child also sends an output.Debug "<pid> <dest>
@@ -60,11 +87,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/tspotts/sshp/internal/clock"
 	"github.com/tspotts/sshp/internal/hosts"
 	"github.com/tspotts/sshp/internal/output"
 )
@@ -72,6 +102,17 @@ import (
 // ErrProgramNotFound is wrapped by the error New returns when the ssh program
 // cannot be found.
 var ErrProgramNotFound = errors.New("program not found")
+
+// Rand is the source of randomness for jitter. *rand.Rand (math/rand/v2)
+// satisfies it.
+type Rand interface {
+	// Float64 returns a number in [0.0, 1.0).
+	Float64() float64
+}
+
+type globalRand struct{}
+
+func (globalRand) Float64() float64 { return rand.Float64() }
 
 // Options describes a Run.
 type Options struct {
@@ -98,7 +139,24 @@ type Options struct {
 	Output output.Options
 	// Env is the environment of the children; nil inherits sshp's.
 	Env []string
+	// WaitDelay bounds how long the output of an exited child may take to
+	// drain before the pipe is abandoned; zero means DefaultWaitDelay. Only
+	// tests set it.
+	WaitDelay time.Duration
+
+	// Timeout is the limit for one Attempt, from its spawn to the end of the
+	// ssh process; 0 means none.
+	Timeout time.Duration
+
+	// Clock is the source of time; nil means the real clock.
+	Clock clock.Clock
+	// Rand is the source of randomness; nil means math/rand/v2's global one.
+	Rand Rand
 }
+
+// DefaultWaitDelay is cmd.WaitDelay for every child: the time a Slot waits,
+// after ssh exited, for its output to reach end of file.
+const DefaultWaitDelay = 2 * time.Second
 
 // Argv returns the arguments for ssh to run Options.Command on dest:
 // [-o...] [-q] [-i] [-l] [-p] dest command...
@@ -133,15 +191,20 @@ func BaseArgv(o Options) []string {
 type TargetResult struct {
 	Started  bool
 	Attempts int
-	// ExitCode is the child's exit status, or -1 if it died from a signal or
-	// never started.
+	// ExitCode is the child's exit status, 128+signal if it died from a
+	// signal, or -1 if it never started.
 	ExitCode int
 	// Err is set when the child could not be started.
 	Err error
+	// TimedOut is set when the (last) Attempt hit Options.Timeout and was
+	// terminated. ExitCode is then whatever the terminated child reported.
+	TimedOut bool
 }
 
 // Failed reports whether the Target counts as a failure.
-func (r TargetResult) Failed() bool { return r.Started && (r.Err != nil || r.ExitCode != 0) }
+func (r TargetResult) Failed() bool {
+	return r.Started && (r.Err != nil || r.ExitCode != 0 || r.TimedOut)
+}
 
 // Result summarises a Run. Targets is indexed like Options.Targets.
 type Result struct {
@@ -156,6 +219,8 @@ type Result struct {
 type Supervisor struct {
 	opts    Options
 	program string // resolved path
+	clock   clock.Clock
+	rand    Rand
 
 	running, peak atomic.Int64
 }
@@ -169,7 +234,14 @@ func New(o Options) (*Supervisor, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrProgramNotFound, err)
 	}
-	return &Supervisor{opts: o, program: path}, nil
+	s := &Supervisor{opts: o, program: path, clock: o.Clock, rand: o.Rand}
+	if s.clock == nil {
+		s.clock = clock.Real{}
+	}
+	if s.rand == nil {
+		s.rand = globalRand{}
+	}
+	return s, nil
 }
 
 // Run executes the command against every Target and returns when all are
@@ -230,13 +302,15 @@ type Attempt struct {
 
 // attemptResult is how an Attempt ended.
 type attemptResult struct {
-	exitCode int   // -1 for a signal death or a spawn failure
+	exitCode int   // 128+signal for a signal death, -1 for a spawn failure
 	pid      int   // the child's pid, 0 if it never started
 	err      error // spawn failure
+	timedOut bool  // the deadline passed and the child was terminated
 }
 
 // runTarget occupies a Slot for the Target's whole life: all its Attempts and
-// the delays between them. Today a Target has exactly one Attempt.
+// the delays between them. Today a Target has exactly one Attempt. A timed-out
+// Attempt is final: the remote command may have run, so it is never retried.
 func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.Event) TargetResult {
 	n := s.running.Add(1)
 	defer s.running.Add(-1)
@@ -248,15 +322,16 @@ func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.E
 	}
 
 	a := Attempt{Target: t, Index: index, Number: 1}
-	began := time.Now()
+	began := s.clock.Now()
 	r := s.runAttempt(a, events)
 	if r.pid != 0 && r.err == nil {
 		// One exit report per Target, after all its output, for -e and -d.
 		// Elapsed spans the Target's whole life, so with retries it will
-		// include the delays between Attempts.
-		events <- output.Exit(t.Label, r.pid, r.exitCode, time.Since(began), a.Number).ForTarget(a.Index)
+		// include the delays between Attempts. It is measured on the injected
+		// clock.
+		events <- output.Exit(t.Label, r.pid, r.exitCode, s.clock.Now().Sub(began), a.Number).ForTarget(a.Index)
 	}
-	return TargetResult{Started: true, Attempts: a.Number, ExitCode: r.exitCode, Err: r.err}
+	return TargetResult{Started: true, Attempts: a.Number, ExitCode: r.exitCode, Err: r.err, TimedOut: r.timedOut}
 }
 
 // runAttempt spawns the child for a and returns once it has exited and its
@@ -266,13 +341,14 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 	cmd.Env = s.opts.Env // Stdin is left nil: /dev/null
 	stdout := &lineWriter{label: a.Target.Label, target: a.Index, stream: output.Stdout, events: events}
 	stderr := &lineWriter{label: a.Target.Label, target: a.Index, stream: output.Stderr, events: events}
-	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if s.opts.Output.Join != nil {
 		// Join mode wants one stream per Target in the order the child wrote
 		// it. os/exec gives both of a child's streams one pipe, and one
 		// goroutine, when they are the same writer.
-		cmd.Stderr = stdout
+		stderr = stdout
 	}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.WaitDelay = s.waitDelay()
 
 	if err := cmd.Start(); err != nil {
 		events <- output.Message(a.Target.Label, fmt.Sprintf("failed to start %s: %v", s.opts.Program, err)).ForTarget(a.Index)
@@ -280,17 +356,69 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 	}
 	pid := cmd.Process.Pid
 	events <- output.Debug(fmt.Sprintf("%d %s spawned", pid, a.Target.Dest))
-	err := cmd.Wait()
-	stdout.flush()
-	stderr.flush()
 
-	var exitErr *exec.ExitError
-	switch {
-	case err == nil:
-		return attemptResult{pid: pid}
-	case errors.As(err, &exitErr):
-		return attemptResult{pid: pid, exitCode: exitErr.ExitCode()}
-	default:
-		return attemptResult{pid: pid, exitCode: -1, err: err}
+	// Wait in the background so the deadline can be selected against it. exited
+	// is closed once the process is gone and its output drained; err is
+	// written before that and read after it.
+	var err error
+	exited := make(chan struct{})
+	go func() { err = cmd.Wait(); close(exited) }()
+
+	timedOut := false
+	var deadline <-chan time.Time
+	if s.opts.Timeout > 0 {
+		t := s.clock.NewTimer(s.opts.Timeout)
+		defer t.Stop()
+		deadline = t.C()
 	}
+	select {
+	case <-exited:
+	case <-deadline:
+		select {
+		case <-exited: // it finished as the deadline passed: not a timeout
+		default:
+			timedOut = true
+			events <- output.Message(a.Target.Label, "timed out after "+shortDuration(s.opts.Timeout))
+			escalated := make(chan struct{})
+			go func() { defer close(escalated); escalate(s.clock, cmd.Process, exited, nil) }()
+			<-exited
+			<-escalated
+		}
+	}
+	stdout.close()
+	stderr.close()
+	if !stdout.drained() || !stderr.drained() {
+		events <- output.Message(a.Target.Label, abandonedMessage(s.waitDelay()))
+	}
+	res := waitOutcome(cmd, err)
+	res.pid, res.timedOut = pid, timedOut
+	return res
+}
+
+// abandonedMessage is the stderr warning for a drain that gave up: ssh has
+// exited but a process it left behind (typically a ControlMaster) still holds
+// its output pipe.
+func abandonedMessage(delay time.Duration) string {
+	return fmt.Sprintf("warning: ssh exited but something still holds its output open; abandoned the pipe after %v, later output is lost", delay)
+}
+
+// waitDelay is how long a Slot waits for output to drain after ssh exits.
+func (s *Supervisor) waitDelay() time.Duration {
+	if s.opts.WaitDelay > 0 {
+		return s.opts.WaitDelay
+	}
+	return DefaultWaitDelay
+}
+
+// shortDuration formats d like time.Duration.String without the trailing zero
+// units: 2m0s is 2m and 1h0m0s is 1h, matching what a user types.
+func shortDuration(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = s[:len(s)-2]
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = s[:len(s)-2]
+	}
+	return s
 }
