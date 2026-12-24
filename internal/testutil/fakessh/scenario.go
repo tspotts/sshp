@@ -73,3 +73,9 @@ func HoldPipe() Step { return Step{Step: "holdpipe"} }
 // whatever it prints afterwards goes nowhere. Together with Gate it makes a
 // child whose pipes are at end of file while the process is still alive.
 func CloseOutput() Step { return Step{Step: "closeoutput"} }
+
+// IgnoreSIGTERM makes the fake ignore SIGTERM from here on: it records the
+// signal and carries on. Put it before a Gate or Sleep, so that a test that
+// has seen the gate reached knows the fake is already ignoring. SIGINT and
+// SIGHUP still end the fake, and SIGKILL cannot be ignored.
+func IgnoreSIGTERM() Step { return Step{Step: "ignore-sigterm"} }

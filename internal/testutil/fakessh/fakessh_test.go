@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -164,5 +165,57 @@ func TestCloseOutputDiscardsLaterOutputButKeepsRunning(t *testing.T) {
 	code, out, errOut, _ := invoke(t, fakessh.Scenario{"h": {{fakessh.Stdout("before"), fakessh.CloseOutput(), fakessh.Stdout("after"), fakessh.Stderr("after"), fakessh.Exit(5)}}}, "h", "c")
 	if code != 5 || out != "before\n" || errOut != "" {
 		t.Errorf("code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+}
+
+func TestIgnoreSIGTERMSurvivesTheSignalButNotSIGINT(t *testing.T) {
+	getenv, state := setup(t, fakessh.Scenario{"h": {{fakessh.IgnoreSIGTERM(), fakessh.Gate(), fakessh.Stdout("survived")}}})
+
+	var out, errOut bytes.Buffer
+	done := make(chan int, 1)
+	go func() { done <- fakessh.Run([]string{"h", "c"}, getenv, &out, &errOut) }()
+
+	// The gate comes after the ignore step, so once it is reached the fake
+	// is ignoring SIGTERM and has installed its handler.
+	testutil.WaitFor(t, testutil.DefaultDeadline, func() bool { return state.HasStarted("h") }, "gate to report started")
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WaitFor(t, testutil.DefaultDeadline, func() bool { return len(state.Signals("h", 1)) == 1 }, "SIGTERM to be recorded")
+	select {
+	case code := <-done:
+		t.Fatalf("fake exited with %d on SIGTERM", code)
+	default:
+	}
+
+	// SIGINT is not ignored: the fake records it and exits 128+SIGINT.
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-done; code != 128+int(syscall.SIGINT) {
+		t.Errorf("code=%d after SIGINT", code)
+	}
+	if got := strings.Join(state.Signals("h", 1), ","); got != "SIGTERM,SIGINT" {
+		t.Errorf("signals %q", got)
+	}
+}
+
+func TestIgnoredSIGTERMDoesNotCutASleepShort(t *testing.T) {
+	getenv, state := setup(t, fakessh.Scenario{"h": {{fakessh.IgnoreSIGTERM(), fakessh.Gate(), fakessh.Sleep(300 * time.Millisecond), fakessh.Stdout("slept"), fakessh.Exit(5)}}})
+
+	var out, errOut bytes.Buffer
+	done := make(chan int, 1)
+	go func() { done <- fakessh.Run([]string{"h", "c"}, getenv, &out, &errOut) }()
+	testutil.WaitFor(t, testutil.DefaultDeadline, func() bool { return state.HasStarted("h") }, "gate to report started")
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Release("h"); err != nil {
+		t.Fatal(err)
+	}
+	// Wherever the signal lands (gate or sleep), it is recorded and ignored.
+	testutil.WaitFor(t, testutil.DefaultDeadline, func() bool { return len(state.Signals("h", 1)) == 1 }, "SIGTERM to be recorded")
+	if code := <-done; code != 5 || out.String() != "slept\n" {
+		t.Errorf("code=%d stdout=%q", code, out.String())
 	}
 }
