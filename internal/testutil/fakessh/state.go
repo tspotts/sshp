@@ -125,10 +125,13 @@ func (s State) ReleaseHolder(target string) error {
 	return s.create("release-holder", Key(target), nil)
 }
 
+// ReleaseAllHolders lets every pipe-holding grandchild exit, and nothing else.
+func (s State) ReleaseAllHolders() error { return s.create("release-holder", "*all", nil) }
+
 // holderReleased reports whether target's pipe holder may exit. ReleaseAll
 // releases every holder too.
 func (s State) holderReleased(target string) bool {
-	return exists(s.path("release-holder", Key(target))) || exists(s.path("release", "*all"))
+	return exists(s.path("release-holder", Key(target))) || exists(s.path("release-holder", "*all")) || exists(s.path("release", "*all"))
 }
 
 // Argv returns the argv (without the program name) recorded for an Attempt.

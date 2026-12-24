@@ -105,11 +105,16 @@ func (e *Env) ReleaseHolders(targets ...string) {
 // StartedCount is how many gates have been reached so far.
 func (e *Env) StartedCount() int { return len(e.State.Started()) }
 
-// assertNoLeaks fails the test for every recorded pid that is still alive.
+// assertNoLeaks fails the test for every recorded pid that is still alive,
+// kills it, and then opens every gate so that fakes the test never got to
+// start can exit. It looks before it opens the gates: a fake parked at one
+// that the code under test failed to terminate would otherwise be let go by
+// the release and pass as if it had been stopped. Pipe holders are the
+// exception: they are left running on purpose, to outlive their ssh, and
+// only the test's cleanup ends them, so they are let go first.
 func (e *Env) assertNoLeaks() {
-	// Let any fake still parked at a gate finish, including ones the failed
-	// test never got to start.
-	_ = e.State.ReleaseAll()
+	_ = e.State.ReleaseAllHolders()
+	var leaked []int
 	for _, pid := range e.State.Pids() {
 		// Signal 0 only checks that the process exists. A fake the test
 		// process spawned and reaped is gone, so existence means a leak.
@@ -120,7 +125,11 @@ func (e *Env) assertNoLeaks() {
 				continue
 			}
 			_ = syscall.Kill(pid, syscall.SIGKILL)
-			e.t.Errorf("fakessh pid %d is still running at the end of the test", pid)
+			leaked = append(leaked, pid)
 		}
+	}
+	_ = e.State.ReleaseAll()
+	for _, pid := range leaked {
+		e.t.Errorf("fakessh pid %d is still running at the end of the test", pid)
 	}
 }

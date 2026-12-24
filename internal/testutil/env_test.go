@@ -96,6 +96,37 @@ func TestLeakCheckOpensEveryGateSoParkedFakesCanExit(t *testing.T) {
 	}
 }
 
+func TestLeakCheckFailsForAFakeParkedAtAGateThatNothingTerminated(t *testing.T) {
+	// Opening the gates before looking would let such a fake exit on its own
+	// and hide that sshp (here: nobody) never terminated it.
+	bin, err := testutil.BuildFakeSSH(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &recorder{TB: t}
+	env := testutil.NewEnv(rec, bin, fakessh.Scenario{"h": {{fakessh.Gate()}}})
+	parked := exec.Command(bin, "h", "cmd")
+	parked.Env = env.Environ()
+	if err := parked.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waited := make(chan struct{})
+	go func() { _ = parked.Wait(); close(waited) }()
+	t.Cleanup(func() { _ = parked.Process.Kill() })
+	env.WaitStarted("h")
+
+	rec.runCleanups()
+
+	if len(rec.errs) != 1 || !strings.Contains(rec.errs[0], strconv.Itoa(parked.Process.Pid)) {
+		t.Errorf("errors %q, want one naming pid %d", rec.errs, parked.Process.Pid)
+	}
+	select {
+	case <-waited:
+	case <-time.After(testutil.DefaultDeadline):
+		t.Error("the parked fake was not cleaned up")
+	}
+}
+
 func TestWaitForFailsWithItsMessageWhenTheDeadlinePasses(t *testing.T) {
 	rec := &recorder{TB: t}
 	defer func() {
