@@ -27,8 +27,8 @@
 // later slices add Steps by adding a case to (*runner).step and a
 // constructor, nothing else changes. The current Steps are stdout, stderr,
 // write (raw text, no newline), generate (count numbered lines, optionally
-// padded to make them long), sleep, exit, gate and stdin (report whether
-// stdin is /dev/null).
+// padded to make them long), sleep, exit, gate, stdin (report whether stdin
+// is /dev/null) and ignore-sigterm.
 //
 // # State directory (FAKESSH_STATE)
 //
@@ -49,6 +49,8 @@
 //
 // On SIGINT, SIGTERM or SIGHUP the fake records the signal and exits with
 // 128+signal. It does not die by the signal, so tests can read the record.
+// After an ignore-sigterm step it records SIGTERM and carries on, so only
+// SIGKILL can stop it early (or the gate timeout).
 package fakessh
 
 import (
@@ -153,8 +155,10 @@ type runner struct {
 	target  string
 	attempt int
 	sigs    chan os.Signal
-	stdout  *bufio.Writer
-	stderr  *bufio.Writer
+	// ignoreTerm is set by the ignore-sigterm step.
+	ignoreTerm bool
+	stdout     *bufio.Writer
+	stderr     *bufio.Writer
 }
 
 func (r *runner) flush() {
@@ -201,12 +205,21 @@ func (r *runner) step(s Step) (code int, exit bool) {
 		}
 	case "stdin":
 		r.stdout.WriteString("stdin: " + describeStdin() + "\n")
+	case "ignore-sigterm":
+		r.ignoreTerm = true
 	case "sleep":
 		r.flush()
-		select {
-		case <-time.After(time.Duration(s.MS) * time.Millisecond):
-		case sig := <-r.sigs:
-			return r.interrupted(sig), true
+		timer := time.NewTimer(time.Duration(s.MS) * time.Millisecond)
+		defer timer.Stop()
+		for sleeping := true; sleeping; {
+			select {
+			case <-timer.C:
+				sleeping = false
+			case sig := <-r.sigs:
+				if code, exit := r.signalled(sig); exit {
+					return code, true
+				}
+			}
 		}
 	case "gate":
 		r.flush()
@@ -239,7 +252,9 @@ func (r *runner) gate() (int, bool) {
 		select {
 		case <-tick.C:
 		case sig := <-r.sigs:
-			return r.interrupted(sig), true
+			if code, exit := r.signalled(sig); exit {
+				return code, true
+			}
 		case <-timeout:
 			fmt.Fprintf(r.stderr, "fakessh: gate for %q never released\n", r.target)
 			return ExitGateTimeout, true
@@ -248,17 +263,19 @@ func (r *runner) gate() (int, bool) {
 	return 0, false
 }
 
-// interrupted records sig and returns the conventional 128+signal status.
-func (r *runner) interrupted(sig os.Signal) int {
+// signalled records sig. Unless it is an ignored SIGTERM, it ends the fake
+// with the conventional status 128+signal.
+func (r *runner) signalled(sig os.Signal) (code int, exit bool) {
 	name := sig.String()
+	num := 0
 	if s, ok := sig.(syscall.Signal); ok {
-		name = signalName(s)
+		name, num = signalName(s), int(s)
 	}
 	r.state.recordSignal(r.target, r.attempt, name)
-	if s, ok := sig.(syscall.Signal); ok {
-		return 128 + int(s)
+	if sig == syscall.SIGTERM && r.ignoreTerm {
+		return 0, false
 	}
-	return 128
+	return 128 + num, true
 }
 
 func signalName(s syscall.Signal) string {
