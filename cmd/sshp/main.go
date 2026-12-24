@@ -91,6 +91,7 @@ func execute(cfg *cli.Config, stdout, stderr io.Writer) int {
 		Timeout:    cfg.Timeout,
 		Retries:    cfg.Retries,
 		RetryDelay: cfg.RetryDelay,
+		FailFast:   cfg.FailFast,
 		Stdout:     stdout,
 		Stderr:     stderr,
 		Output:     opts,

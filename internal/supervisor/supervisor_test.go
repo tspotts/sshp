@@ -50,6 +50,7 @@ func targets(names ...string) []hosts.Target {
 type harness struct {
 	*testutil.Env
 	opts   supervisor.Options
+	sup    *supervisor.Supervisor // the one start made
 	stdout bytes.Buffer
 	stderr bytes.Buffer
 }
@@ -85,6 +86,7 @@ func (h *harness) start(t *testing.T) (wait func() (supervisor.Result, error)) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.sup = s
 	type outcome struct {
 		res supervisor.Result
 		err error

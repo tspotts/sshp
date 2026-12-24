@@ -81,6 +81,8 @@
 //     spawned" Event and, after all its output, one output.Exit Event
 //     (pid, status, elapsed from first spawn to last reap, Attempt count).
 //     The printer shows them only for -d and -e. Spawn failures send no Exit.
+//   - --fail-fast, the Skipped listing and the status report are described in
+//     failfast.go.
 //   - Result.PeakRunning is the most Slots ever in use at once. Tests assert
 //     the -m cap with it in addition to the gates.
 //   - A printer write error is returned from Run (after the Run completes) and
@@ -151,6 +153,10 @@ type Options struct {
 	// Timeout is the limit for one Attempt, from its spawn to the end of the
 	// ssh process; 0 means none.
 	Timeout time.Duration
+
+	// FailFast (--fail-fast) closes the queue when a Target has failed for
+	// good, so no new Target starts; see failfast.go.
+	FailFast bool
 
 	// Retries is how many more Attempts a Target gets after an ssh failure
 	// (exit 255) or a failure to start; 0 means none. See retry.go.
@@ -276,27 +282,29 @@ func (s *Supervisor) Run() (Result, error) {
 	go func() { printed <- output.NewPrinter(s.opts.Stdout, s.opts.Stderr, s.opts.Output).Run(events) }()
 
 	results := make([]TargetResult, len(s.opts.Targets))
-	queue := make(chan int, len(s.opts.Targets))
-	for i := range s.opts.Targets {
-		queue <- i
-	}
-	close(queue)
-
 	var wg sync.WaitGroup
 	for range min(s.opts.MaxJobs, len(s.opts.Targets)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for i := range queue {
+			for {
+				i, ok := s.track.take()
+				if !ok {
+					return
+				}
 				t := s.opts.Targets[i]
 				// Start and Done bracket a Target's Events for join mode.
 				events <- output.Start(i, t.Label)
 				results[i] = s.runTarget(i, t, events)
+				if s.opts.FailFast && results[i].Failed() {
+					s.closeQueue()
+				}
 				events <- output.Done(i, t.Label)
 			}
 		}()
 	}
 	wg.Wait()
+	s.reportSkipped(results, events)
 	s.emit.Lock() // no Status may send once the channel is closed
 	s.events = nil
 	s.emit.Unlock()

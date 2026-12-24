@@ -21,8 +21,9 @@ import (
 //   - A Target counts as running from the moment its worker takes it (it holds
 //     a Slot) until its last Attempt has ended, retry delays included, so the
 //     counts always add up: pending + running + ok + failed is the number of
-//     Targets. Pending ones are queued behind the -m cap. Skipped Targets
-//     (#19) stay pending until #19 decides otherwise.
+//     Targets. Pending ones are queued behind the -m cap. Once the queue is
+//     closed (--fail-fast; shutdown later) the Targets nobody took are
+//     counted as skipped instead of pending, because they never will start.
 //   - "Finished ok" and "failed" use TargetResult.Failed, so a Target that
 //     timed out counts as failed.
 //   - A running Target's elapsed time runs from when it took its Slot, not
@@ -44,6 +45,8 @@ type tracker struct {
 	started    int // Targets that have taken a Slot, ever
 	ok, failed int
 	next       int          // id of the next Target to start
+	taken      int          // Targets handed to a worker, which is the next input index
+	closed     bool         // the queue is closed: no Target will be handed out
 	running    []runningRow // in start order
 }
 
@@ -52,6 +55,28 @@ type runningRow struct {
 	label   string
 	attempt int
 	began   time.Time
+}
+
+// take hands out the index of the next Target in input order, or false when
+// every Target has been handed out or the queue is closed. It is the Run's
+// queue; it lives here so that a status snapshot sees the queue and the
+// counts at the same instant.
+func (tr *tracker) take() (int, bool) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if tr.closed || tr.taken >= tr.total {
+		return 0, false
+	}
+	tr.taken++
+	return tr.taken - 1, true
+}
+
+// closeQueue stops take from handing out Targets. Those already taken are
+// unaffected.
+func (tr *tracker) closeQueue() {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	tr.closed = true
 }
 
 // start records that a Target has taken a Slot, and returns its id.
@@ -87,6 +112,11 @@ func (tr *tracker) snapshot(clk clock.Clock) output.StatusReport {
 	defer tr.mu.Unlock()
 	now := clk.Now()
 	r := output.StatusReport{Pending: tr.total - tr.started, OK: tr.ok, Failed: tr.failed}
+	if tr.closed {
+		// Targets nobody took will never start: they are Skipped, not pending.
+		r.Skipped = tr.total - tr.taken
+		r.Pending -= r.Skipped
+	}
 	for _, row := range tr.running {
 		r.Active = append(r.Active, output.ActiveTarget{Label: row.label, Attempt: row.attempt, Elapsed: now.Sub(row.began)})
 	}

@@ -64,7 +64,10 @@ RUN CONTROL:
       --retry-delay <duration>   Delay before the first retry, doubling for
                                  each further retry (each delay is scaled
                                  randomly by 0.5 to 1.5), defaults to 2s.
-      --fail-fast                After a host fails, start no new hosts.
+      --fail-fast                After a host fails (its retries used up),
+                                 start no new hosts. Running hosts finish;
+                                 hosts never started are listed on stderr:
+                                 "[sshp] skipped 2 targets: web3, web4".
       --max-output-length <num>  Bytes of output kept per host in join mode,
                                  defaults to 1048576.
 
