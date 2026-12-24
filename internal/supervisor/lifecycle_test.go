@@ -4,6 +4,8 @@ package supervisor_test
 // that close their output but keep running, and children killed by signals.
 
 import (
+	"errors"
+	"os"
 	"strings"
 	"sync"
 	"syscall"
@@ -163,5 +165,37 @@ func TestConcurrencyChildThatClosesOutputButKeepsRunningKeepsItsSlot(t *testing.
 	}
 	if res.PeakRunning != 1 || res.Failed != 0 {
 		t.Errorf("result %+v", res)
+	}
+}
+
+func TestPipeCreationFailureEndsTheRunWithExit3(t *testing.T) {
+	// Issue #6: failing to create the pipes is a Run-level error, not a
+	// Target failure. It is not retried, and no later Target starts.
+	h := newHarness(t, fakessh.Scenario{
+		"a": {{fakessh.Stdout("never")}},
+		"b": {{fakessh.Stdout("never")}},
+	}, 1, "a", "b")
+	h.opts.Retries = 2
+	s, err := supervisor.New(h.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	s.SetPipe(func() (*os.File, *os.File, error) {
+		calls++
+		return nil, nil, errors.New("too many open files")
+	})
+	res, err := s.Run()
+	if err == nil || !strings.Contains(err.Error(), "too many open files") {
+		t.Fatalf("Run error = %v, want the pipe error", err)
+	}
+	if got := supervisor.ExitCode(res, err); got != supervisor.ExitInternal {
+		t.Errorf("exit %d, want %d", got, supervisor.ExitInternal)
+	}
+	if calls != 1 {
+		t.Errorf("os.Pipe called %d times, want 1: no retry and no second Target", calls)
+	}
+	if h.stdout.Len() != 0 {
+		t.Errorf("stdout %q", h.stdout.String())
 	}
 }

@@ -158,11 +158,12 @@ func execute(cfg *cli.Config, stdout, stderr io.Writer) int {
 	switch {
 	case errors.Is(err, syscall.EPIPE):
 		// Nobody reads the output any more: exit 4, quietly.
-	case err != nil:
-		fmt.Fprintf(stderr, "sshp: %v\n", err)
 	case sup.Forced():
 		// The printer may have been abandoned in a write to a stalled stream;
-		// a synchronous write here would block the exit the second signal asked for.
+		// a synchronous write here, of the error or of -d's final line, would
+		// block the exit the second signal asked for. The exit status keeps err.
+	case err != nil:
+		fmt.Fprintf(stderr, "sshp: %v\n", err)
 	default:
 		finished()
 	}

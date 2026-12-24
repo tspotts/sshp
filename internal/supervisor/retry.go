@@ -60,7 +60,7 @@ func backoff(base time.Duration, n int, r Rand) time.Duration {
 // retryable reports whether an Attempt that ended as r may be retried.
 func retryable(r attemptResult) bool {
 	switch {
-	case r.timedOut, r.interrupted:
+	case r.timedOut, r.interrupted, r.fatal != nil:
 		return false
 	case r.pid == 0 && r.err != nil:
 		return true // it could not be started

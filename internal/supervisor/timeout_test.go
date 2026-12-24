@@ -195,3 +195,28 @@ func TestTimeoutDoesNotFireWhileSSHHasExitedAndOnlyThePipeIsHeld(t *testing.T) {
 		t.Errorf("Target %+v, want success: ssh exited before the deadline", r)
 	}
 }
+
+func TestSignalDuringDrainDoesNotTurnAFinishedFailureIntoAnInterruption(t *testing.T) {
+	// ssh exits 3 on its own, a pipe holder keeps the Slot draining, and a
+	// shutdown signal arrives then. The failure was complete before it.
+	h, clk := newTimedHarness(t, fakessh.Scenario{
+		"leaky": {{fakessh.Gate(), fakessh.Stdout("oops"), fakessh.HoldPipe(), fakessh.Exit(3)}},
+	}, time.Hour, 1, "leaky")
+	wait := h.start(t)
+	h.WaitStarted("leaky")
+	waitPending(t, clk, 1, "the timeout timer")
+	h.Release("leaky")
+	waitPending(t, clk, 0, "ssh's exit to disarm the deadline")
+	h.sup.Interrupt(syscall.SIGTERM)
+
+	res, err := wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := res.Targets[0]; r.Interrupted || !r.Failed() || r.ExitCode != 3 {
+		t.Errorf("Target %+v, want a failure with exit 3, not interrupted", r)
+	}
+	if res.Failed != 1 {
+		t.Errorf("Failed = %d, want 1", res.Failed)
+	}
+}

@@ -77,13 +77,10 @@
 //     delay (halt) that shutdown calls.
 //   - A spawn failure is a Target failure: a Message "failed to start <prog>:
 //     <err>" on stderr, TargetResult.Err set, ExitCode -1. Deviation from the
-//     decision in #6, which makes a failure to create the pipes a Run-level
-//     failure (exit 3): os/exec creates the pipes inside cmd.Start, so that
-//     failure and a failed fork/exec come back as the same kind of error, and
-//     tickets #11 and #15 say a spawn failure of a single Target is a (retryable)
-//     Target failure. Every Start error is therefore treated that way, so
-//     running out of file descriptors fails the Targets that hit it (exit 1)
-//     instead of ending the Run with exit 3.
+//     decision in #6 only in what it covers: a failure to create the pipes
+//     (os.Pipe, made here before the start) is a Run-level failure, exit 3:
+//     Run stops starting Targets and returns it. A failed fork/exec from
+//     cmd.Start stays a (retryable) Target failure, as tickets #11 and #15 say.
 //   - Each Target that gets a child also sends an output.Debug "<pid> <target>
 //     spawned" Event and, after all its output, one output.Exit Event
 //     (pid, status, elapsed from first spawn to last reap, Attempt count).
@@ -301,11 +298,14 @@ type Supervisor struct {
 	// interrupted is set when a shutdown has begun.
 	interrupted atomic.Bool
 
-	track         tracker           // progress, for Status (progress.go)
-	emit          sync.Mutex        // guards events
-	events        chan output.Event // the printer's input while Run is in progress, else nil
-	ran           bool              // Run has started the printer (guarded by emit)
-	notices       sync.WaitGroup    // Interrupted notices still being delivered; see begin
+	track         tracker                           // progress, for Status (progress.go)
+	emit          sync.Mutex                        // guards events
+	events        chan output.Event                 // the printer's input while Run is in progress, else nil
+	ran           bool                              // Run has started the printer (guarded by emit)
+	pipe          func() (r, w *os.File, err error) // os.Pipe; a test replaces it
+	fatalMu       sync.Mutex
+	fatal         error          // first Run-level error, see fail
+	notices       sync.WaitGroup // Interrupted notices still being delivered; see begin
 	noticeMu      sync.Mutex
 	noticesClosed bool           // Run has stopped waiting for notices (guarded by noticeMu)
 	early         []output.Event // Events sent before Run started (guarded by emit)
@@ -320,7 +320,7 @@ func New(o Options) (*Supervisor, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrProgramNotFound, err)
 	}
-	s := &Supervisor{opts: o, program: path, clock: o.Clock, rand: o.Rand, stop: make(chan struct{}), force: make(chan struct{})}
+	s := &Supervisor{opts: o, program: path, clock: o.Clock, rand: o.Rand, stop: make(chan struct{}), force: make(chan struct{}), pipe: os.Pipe}
 	s.track.total = len(o.Targets)
 	if s.clock == nil {
 		s.clock = clock.Real{}
@@ -402,7 +402,27 @@ func (s *Supervisor) Run() (Result, error) {
 	if err != nil {
 		return res, fmt.Errorf("writing output: %w", err)
 	}
+	if f := s.fatalErr(); f != nil {
+		return res, fmt.Errorf("creating pipes: %w", f)
+	}
 	return res, nil
+}
+
+// fail records the first Run-level error and stops further Targets from
+// starting; Targets already running finish.
+func (s *Supervisor) fail(err error) {
+	s.fatalMu.Lock()
+	if s.fatal == nil {
+		s.fatal = err
+	}
+	s.fatalMu.Unlock()
+	s.closeQueue()
+}
+
+func (s *Supervisor) fatalErr() error {
+	s.fatalMu.Lock()
+	defer s.fatalMu.Unlock()
+	return s.fatal
 }
 
 // Attempt is one execution of the command against a Target. Number counts
@@ -420,6 +440,7 @@ type attemptResult struct {
 	exitCode int   // 128+signal for a signal death, -1 for a spawn failure
 	pid      int   // the child's pid, 0 if it never started
 	err      error // spawn failure
+	fatal    error // the pipes could not be made: ends the Run (exit 3)
 	timedOut bool  // the deadline passed and the child was terminated
 	// interrupted: the child exited non-zero after a shutdown began.
 	interrupted bool
@@ -459,6 +480,9 @@ func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.E
 		// clock.
 		s.put(events, output.Exit(t.Label, r.pid, r.exitCode, s.clock.Now().Sub(began), a.Number).ForTarget(a.Index))
 	}
+	if r.fatal != nil {
+		s.fail(r.fatal)
+	}
 	res := TargetResult{Started: true, Attempts: a.Number, ExitCode: r.exitCode, Err: r.err, TimedOut: r.timedOut, Interrupted: r.interrupted}
 	s.track.finish(id, res.Failed(), res.Interrupted)
 	return res
@@ -490,19 +514,19 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 		r *os.File
 		w *lineWriter
 	}
-	outR, outW, perr := os.Pipe()
+	outR, outW, perr := s.pipe()
 	if perr != nil {
-		return s.startFailed(a, events, perr)
+		return attemptResult{exitCode: -1, err: perr, fatal: perr}
 	}
 	readers, writers := []*os.File{outR}, []*os.File{outW}
 	cmd.Stdout, cmd.Stderr = outW, outW
 	copies := []pipeCopy{{outR, stdout}}
 	if stderr != stdout {
-		errR, errW, perr := os.Pipe()
+		errR, errW, perr := s.pipe()
 		if perr != nil {
 			closeFiles(readers)
 			closeFiles(writers)
-			return s.startFailed(a, events, perr)
+			return attemptResult{exitCode: -1, err: perr, fatal: perr}
 		}
 		readers, writers = append(readers, errR), append(writers, errW)
 		cmd.Stderr = errW
@@ -545,6 +569,7 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 		deadline = t.C()
 	}
 	timedOut, abandoned := false, false
+	stoppedAtExit := false // shutdown had begun when ssh was reaped (or killed by it)
 	var late *output.Event // the timeout notice, if it could not be sent at once
 	monitored := make(chan struct{})
 	go func() {
@@ -552,9 +577,11 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 		defer stopDeadline() // the deadline is over once ssh has exited, drain or not
 		select {
 		case <-exited:
+			stoppedAtExit = s.stopping()
 		case <-deadline:
 			select {
 			case <-exited: // it finished as the deadline passed: not a timeout
+				stoppedAtExit = s.stopping()
 			default:
 				timedOut = true
 				// Before the child is terminated when the queue has room,
@@ -569,6 +596,7 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 				abandoned = s.terminate(cmd.Process, exited)
 			}
 		case <-s.stop:
+			stoppedAtExit = true
 			abandoned = s.terminate(cmd.Process, exited) // shutdown: see shutdown.go
 		}
 	}()
@@ -598,7 +626,9 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 		res = waitOutcome(cmd, err)
 	}
 	res.pid, res.timedOut = pid, timedOut
-	res.interrupted = !timedOut && res.exitCode != 0 && s.stopping()
+	// The state at the reap, not now: a signal during the drain of an ssh
+	// that had already failed does not make that failure an interruption.
+	res.interrupted = !timedOut && res.exitCode != 0 && stoppedAtExit
 	return res
 }
 

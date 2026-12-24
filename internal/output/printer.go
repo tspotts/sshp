@@ -61,6 +61,7 @@ package output
 import (
 	"io"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -349,14 +350,15 @@ func skippedLine(paint Painter, labels []string) string {
 	if len(labels) == 1 {
 		noun = " target:"
 	}
-	text := "skipped " + paint.Paint(ColorMagenta, strconv.Itoa(len(labels))) + noun
+	var text strings.Builder
+	text.WriteString("skipped " + paint.Paint(ColorMagenta, strconv.Itoa(len(labels))) + noun)
 	for i, l := range labels {
 		if i > 0 {
-			text += ","
+			text.WriteString(",")
 		}
-		text += " " + paint.Paint(ColorCyan, l)
+		text.WriteString(" " + paint.Paint(ColorCyan, l))
 	}
-	return paint.DebugLine(text)
+	return paint.DebugLine(text.String())
 }
 
 // exitLine is the -e line: "[label] exited: N (T ms)". After retries the

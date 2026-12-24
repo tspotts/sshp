@@ -1,6 +1,9 @@
 package supervisor
 
-import "time"
+import (
+	"os"
+	"time"
+)
 
 // Test access to retry internals that have no public surface yet.
 
@@ -14,3 +17,7 @@ func Retryable(exitCode, pid int, spawnErr error, timedOut bool) bool {
 
 // Halt is halt: what shutdown calls to cancel retry delays.
 func (s *Supervisor) Halt() { s.halt() }
+
+// SetPipe replaces os.Pipe, which makes the child's output pipes, so a test
+// can make creating them fail.
+func (s *Supervisor) SetPipe(f func() (r, w *os.File, err error)) { s.pipe = f }

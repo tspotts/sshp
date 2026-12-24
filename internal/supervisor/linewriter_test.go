@@ -51,3 +51,16 @@ func TestLineWriterChunkEndingExactlyOnAPieceStillCompletesTheLine(t *testing.T)
 		t.Errorf("events %+v, want a piece then an empty final one", *got)
 	}
 }
+
+func TestLineWriterCloseTwiceEmitsTheFinalLineOnce(t *testing.T) {
+	// Join mode shares one writer between both streams and closes it twice.
+	got, send := collect()
+	w := &lineWriter{send: send, chunk: 4}
+	_, _ = w.Write([]byte("abcdefgh")) // two pieces, no newline
+	w.close()
+	n := len(*got)
+	w.close()
+	if len(*got) != n {
+		t.Errorf("second close sent %d more events: %+v", len(*got)-n, (*got)[n:])
+	}
+}

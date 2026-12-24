@@ -97,9 +97,13 @@ func (w *lineWriter) drained() bool {
 func (w *lineWriter) close() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.closed {
+		return // join mode closes one writer for both streams
+	}
 	if len(w.buf) > 0 || w.inLine {
 		w.emit(w.buf, false) // completes the line, even when only pieces of it were sent
 		w.buf = nil
+		w.inLine = false
 	}
 	w.closed = true
 }
