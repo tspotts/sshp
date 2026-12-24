@@ -243,8 +243,13 @@ func TestPRChecksNeverPublish(t *testing.T) {
 			}
 		}
 	}
-	if strings.Contains(c, "macos-latest") {
-		t.Error("macOS CI is deliberately off; do not re-enable it for the release checks")
+	// macOS is back on for the test and flake jobs (one matrix entry each).
+	if got := strings.Count(c, "[ubuntu-latest, macos-latest]"); got != 2 {
+		t.Errorf("ci.yml's test and flake matrices must both be [ubuntu-latest, macos-latest]; found %d", got)
+	}
+	// ...but the release-check job builds a snapshot and stays on ubuntu.
+	if rc := c[strings.Index(c, "release-check:"):]; strings.Contains(rc, "macos") {
+		t.Error("the release-check job must stay on ubuntu-latest")
 	}
 	if strings.Contains(c, "HOMEBREW_TAP_TOKEN") {
 		t.Error("PR builds must not see the tap token")

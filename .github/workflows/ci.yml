@@ -45,9 +45,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS is off until the first release: its runners are scarce and jobs
-        # time out or get cancelled. Re-enable with: [ubuntu-latest, macos-latest]
-        os: [ubuntu-latest]
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -57,9 +55,6 @@ jobs:
         with:
           tool: just@${{ env.JUST_VERSION }}
       - run: just test
-      # The darwin-only files (SIGINFO) are not compiled by the ubuntu test
-      # above, so keep compiling them while macOS tests are off.
-      - run: just cross
 
   # Repeats the concurrency and signal tests to surface flakes. Tests are
   # selected by naming convention (TestConcurrency*, TestSignal*). A -run
@@ -71,9 +66,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS is off until the first release: its runners are scarce and jobs
-        # time out or get cancelled. Re-enable with: [ubuntu-latest, macos-latest]
-        os: [ubuntu-latest]
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0

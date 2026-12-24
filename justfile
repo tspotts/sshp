@@ -43,8 +43,8 @@ shellcheck:
     @command -v shellcheck >/dev/null || { echo "shellcheck not found: brew install shellcheck (ubuntu CI runners have it)" >&2; exit 1; }
     shellcheck scripts/*.sh
 
-# The darwin-only files (SIGINFO) are not compiled by the ubuntu test, so
-# CI cross-compiles them.
+# Lets a Linux machine check that the darwin-only files (SIGINFO) still build.
+# CI compiles and tests them natively on macos-latest.
 [doc("Cross-compile for darwin, arm64 and amd64")]
 cross:
     GOOS=darwin GOARCH=arm64 go build ./...
