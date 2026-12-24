@@ -58,6 +58,7 @@ func execute(cfg *cli.Config, stdout, stderr io.Writer) int {
 		Command:    cfg.Command,
 		Targets:    cfg.Targets,
 		MaxJobs:    cfg.MaxJobs,
+		Timeout:    cfg.Timeout,
 		Stdout:     stdout,
 		Stderr:     stderr,
 	})
