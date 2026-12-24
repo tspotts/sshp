@@ -24,7 +24,7 @@
 //   - escalate (escalate.go) is the one SIGTERM-then-SIGKILL implementation,
 //     shared by a timeout and by shutdown (#20).
 //   - The Supervisor value is the handle for Interrupt and Force (#20) and
-//     Status and Snapshot (status.go, #21): it owns the shared state (queue,
+//     Status and Snapshot (progress.go, #21): it owns the shared state (queue,
 //     running children, progress).
 //   - Everything user-visible leaves as an output.Event, so new output (exit
 //     lines, retry notices, skipped lists) is a new Event kind and not a new
@@ -42,14 +42,21 @@
 //     process environment.
 //   - Children's stdin is nil, which os/exec connects to /dev/null.
 //   - A child is waited for with cmd.Wait, which returns once the process has
-//     exited and both pipes reached EOF. That is the Slot-release rule; bounding
-//     the drain of leaked pipes (WaitDelay) is #15's job.
+//     exited and both pipes reached EOF: that is the Slot-release rule. A child
+//     that closes its pipes but keeps running therefore keeps its Slot. The
+//     drain is bounded by cmd.WaitDelay (DefaultWaitDelay, 2s): when a leaked
+//     pipe holder (a ControlMaster, say) keeps a pipe open past that, os/exec
+//     closes it, the Slot is freed and a "[label] warning: ..." Message about
+//     the abandoned pipe goes to stderr. Whether a pipe was abandoned is
+//     judged by lineWriter.ReadFrom seeing EOF, not by the exit status, so the
+//     warning also appears when ssh failed. The Target's result is still the
+//     child's own exit status.
 //   - stdout and stderr are separate streams, so their relative order within
 //     one Target is not guaranteed. Output lines of different Targets arrive
 //     in no particular order. Line order within one stream is preserved.
 //   - A final line without a newline is completed. Lines are never truncated.
-//   - Death by signal is a Target failure with ExitCode -1 (as os/exec reports
-//     it); #15 turns that into 128+signal.
+//   - Death by signal is a Target failure with ExitCode 128+signal (see
+//     childExitCode in status.go).
 //   - A timeout (Options.Timeout, 0 = none) is a deadline per Attempt on the
 //     injected clock, set the moment the child has been started. Slot queueing
 //     and, later, retry delays are outside it by construction: the timer lives
@@ -132,6 +139,10 @@ type Options struct {
 	Output output.Options
 	// Env is the environment of the children; nil inherits sshp's.
 	Env []string
+	// WaitDelay bounds how long the output of an exited child may take to
+	// drain before the pipe is abandoned; zero means DefaultWaitDelay. Only
+	// tests set it.
+	WaitDelay time.Duration
 
 	// Timeout is the limit for one Attempt, from its spawn to the end of the
 	// ssh process; 0 means none.
@@ -142,6 +153,10 @@ type Options struct {
 	// Rand is the source of randomness; nil means math/rand/v2's global one.
 	Rand Rand
 }
+
+// DefaultWaitDelay is cmd.WaitDelay for every child: the time a Slot waits,
+// after ssh exited, for its output to reach end of file.
+const DefaultWaitDelay = 2 * time.Second
 
 // Argv returns the arguments for ssh to run Options.Command on dest:
 // [-o...] [-q] [-i] [-l] [-p] dest command...
@@ -176,8 +191,8 @@ func BaseArgv(o Options) []string {
 type TargetResult struct {
 	Started  bool
 	Attempts int
-	// ExitCode is the child's exit status, or -1 if it died from a signal or
-	// never started.
+	// ExitCode is the child's exit status, 128+signal if it died from a
+	// signal, or -1 if it never started.
 	ExitCode int
 	// Err is set when the child could not be started.
 	Err error
@@ -209,7 +224,7 @@ type Supervisor struct {
 
 	running, peak atomic.Int64
 
-	track  tracker           // progress, for Status (status.go)
+	track  tracker           // progress, for Status (progress.go)
 	emit   sync.Mutex        // guards events
 	events chan output.Event // the printer's input while Run is in progress, else nil
 }
@@ -291,7 +306,7 @@ type Attempt struct {
 
 // attemptResult is how an Attempt ended.
 type attemptResult struct {
-	exitCode int   // -1 for a signal death or a spawn failure
+	exitCode int   // 128+signal for a signal death, -1 for a spawn failure
 	pid      int   // the child's pid, 0 if it never started
 	err      error // spawn failure
 	timedOut bool  // the deadline passed and the child was terminated
@@ -334,6 +349,7 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 	stdout := &lineWriter{label: a.Target.Label, stream: output.Stdout, events: events}
 	stderr := &lineWriter{label: a.Target.Label, stream: output.Stderr, events: events}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.WaitDelay = s.waitDelay()
 
 	if err := cmd.Start(); err != nil {
 		events <- output.Message(a.Target.Label, fmt.Sprintf("failed to start %s: %v", s.opts.Program, err))
@@ -370,18 +386,29 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 			<-escalated
 		}
 	}
-	stdout.flush()
-	stderr.flush()
-
-	var exitErr *exec.ExitError
-	switch {
-	case err == nil:
-		return attemptResult{pid: pid, timedOut: timedOut}
-	case errors.As(err, &exitErr):
-		return attemptResult{pid: pid, exitCode: exitErr.ExitCode(), timedOut: timedOut}
-	default:
-		return attemptResult{pid: pid, exitCode: -1, err: err, timedOut: timedOut}
+	stdout.close()
+	stderr.close()
+	if !stdout.drained() || !stderr.drained() {
+		events <- output.Message(a.Target.Label, abandonedMessage(s.waitDelay()))
 	}
+	res := waitOutcome(cmd, err)
+	res.pid, res.timedOut = pid, timedOut
+	return res
+}
+
+// abandonedMessage is the stderr warning for a drain that gave up: ssh has
+// exited but a process it left behind (typically a ControlMaster) still holds
+// its output pipe.
+func abandonedMessage(delay time.Duration) string {
+	return fmt.Sprintf("warning: ssh exited but something still holds its output open; abandoned the pipe after %v, later output is lost", delay)
+}
+
+// waitDelay is how long a Slot waits for output to drain after ssh exits.
+func (s *Supervisor) waitDelay() time.Duration {
+	if s.opts.WaitDelay > 0 {
+		return s.opts.WaitDelay
+	}
+	return DefaultWaitDelay
 }
 
 // shortDuration formats d like time.Duration.String without the trailing zero

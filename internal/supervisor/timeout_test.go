@@ -94,8 +94,8 @@ func TestTimeoutKillsAFakeThatIgnoresSIGTERMThreeSecondsLater(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := res.Targets[0]
-	if !got.TimedOut || got.ExitCode != -1 || res.Failed != 1 {
-		t.Errorf("result %+v, want timed out and killed by a signal (exit code -1)", got)
+	if !got.TimedOut || got.ExitCode != 128+int(syscall.SIGKILL) || res.Failed != 1 {
+		t.Errorf("result %+v, want timed out and killed by SIGKILL (exit code 137)", got)
 	}
 	// The fake saw SIGTERM and nothing else; the end came from SIGKILL, which
 	// it cannot record. Without it, the gate would have held for 30s.

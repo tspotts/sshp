@@ -66,6 +66,7 @@ func execute(cfg *cli.Config, stdout, stderr io.Writer) int {
 		Silent:    cfg.Silent,
 		ExitCodes: cfg.ExitCodes,
 		Debug:     cfg.Debug,
+		Group:     cfg.Mode == cli.ModeGroup,
 	}
 	supOpts := supervisor.Options{
 		Program:    cfg.Exec,

@@ -115,6 +115,22 @@ func (s State) IsReleased(target string) bool {
 	return exists(s.path("release", Key(target))) || exists(s.path("release", "*all"))
 }
 
+func (s State) recordHolder(target string, attempt, pid int) error {
+	return s.create("pid", attemptName(target, attempt)+".holder", []byte(strconv.Itoa(pid)))
+}
+
+// ReleaseHolder lets the grandchild spawned by target's HoldPipe step exit,
+// which closes the pipe it holds.
+func (s State) ReleaseHolder(target string) error {
+	return s.create("release-holder", Key(target), nil)
+}
+
+// holderReleased reports whether target's pipe holder may exit. ReleaseAll
+// releases every holder too.
+func (s State) holderReleased(target string) bool {
+	return exists(s.path("release-holder", Key(target))) || exists(s.path("release", "*all"))
+}
+
 // Argv returns the argv (without the program name) recorded for an Attempt.
 func (s State) Argv(target string, attempt int) ([]string, error) {
 	data, err := os.ReadFile(s.path("argv", attemptName(target, attempt)))

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -294,6 +295,35 @@ func TestConcurrencyMaxJobsCapsRunningTargets(t *testing.T) {
 	}
 	if got := strings.Join(sortedLines(p.stdout.String()), "|"); got != "[a] ran|[b] ran|[c] ran|[d] ran|[e] ran" {
 		t.Errorf("stdout %q", p.stdout.String())
+	}
+}
+
+func TestConcurrencyLeakedPipeHolderCannotWedgeTheRun(t *testing.T) {
+	env := testutil.NewEnv(t, fakesshBin, fakessh.Scenario{
+		"leaky": {{fakessh.Stdout("done"), fakessh.HoldPipe()}},
+		"next":  {{fakessh.Stdout("also done")}},
+	})
+	began := time.Now()
+	p := start(t, env, "", "-x", env.FakeSSH, "-m", "1", "-f", hostsFile(t, "leaky", "next"), "cmd")
+	if code := p.wait(t); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, p.stderr.String())
+	}
+	if elapsed := time.Since(began); elapsed > 6*time.Second {
+		t.Errorf("Run took %v, want about 2s", elapsed)
+	}
+	if got := strings.Join(sortedLines(p.stdout.String()), "|"); got != "[leaky] done|[next] also done" {
+		t.Errorf("stdout %q", p.stdout.String())
+	}
+	if !strings.HasPrefix(p.stderr.String(), "[leaky] ") || !strings.Contains(p.stderr.String(), "abandon") {
+		t.Errorf("stderr %q", p.stderr.String())
+	}
+}
+
+func TestChildKilledBySignalExitsOne(t *testing.T) {
+	env := testutil.NewEnv(t, fakesshBin, fakessh.Scenario{"h": {{fakessh.DieBySignal(syscall.SIGKILL)}}})
+	p := start(t, env, "", "-x", env.FakeSSH, "-f", hostsFile(t, "h"), "cmd")
+	if code := p.wait(t); code != 1 {
+		t.Errorf("exit %d, want 1", code)
 	}
 }
 

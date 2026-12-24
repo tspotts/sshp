@@ -6,7 +6,7 @@
 //
 // The supervisor and the printer meet at a stream of Events. The supervisor
 // produces them from many goroutines; Printer.Run is the single consumer.
-// Today there is one renderer, line mode. The group and join modes, retry
+// Line mode is rendered here and group mode (-g) in group.go. Join mode, retry
 // messages and skipped lists are further Event kinds and further renderers
 // behind (*Printer).handle; none of them changes the supervisor's side of the
 // contract beyond sending more kinds of Event.
@@ -127,6 +127,8 @@ type Options struct {
 	// Debug (-d) enables KindDebug events and the "[sshp] pid label exited"
 	// line, both on stderr.
 	Debug bool
+	// Group (-g) selects group mode: see group.go.
+	Group bool
 }
 
 // Exit is an Event for the end of a Target: the exit status of its final
@@ -145,6 +147,7 @@ type Printer struct {
 	stdout, stderr io.Writer
 	opts           Options
 	err            error
+	group          groupState
 }
 
 // NewPrinter returns a Printer writing to stdout and stderr.
@@ -169,6 +172,9 @@ func (p *Printer) handle(e Event) error {
 	case KindLine:
 		if p.opts.Silent {
 			return nil
+		}
+		if p.opts.Group {
+			return p.groupLine(e)
 		}
 		w, paint, color := p.stdout, p.opts.Stdout, ColorGreen
 		if e.Stream == Stderr {
