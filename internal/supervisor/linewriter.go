@@ -10,9 +10,9 @@ import (
 )
 
 // lineWriter is an io.Writer that turns a child's byte stream into one
-// output.Event per line. os/exec feeds it from a single goroutine per stream
-// (through ReadFrom), which can outlive cmd.Wait when a leaked pipe holder
-// makes os/exec abandon the drain; so everything is under a mutex, and close
+// output.Event per line. runAttempt feeds it from a single goroutine per
+// stream (through ReadFrom), which can outlive cmd.Wait when a leaked pipe
+// holder makes drain abandon the pipe; so everything is under a mutex, and close
 // makes later writes no-ops so a straggler never touches a closed channel.
 type lineWriter struct {
 	label  string
@@ -65,9 +65,9 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 }
 
 // ReadFrom copies r until end of file, like io.Copy does, and records
-// whether it got there. os/exec's copying goroutine finds this method, which
-// is how the supervisor tells a drained stream from an abandoned one: an
-// abandoned one ends in an error when os/exec closes the pipe.
+// whether it got there. This is how the supervisor tells a drained stream from
+// an abandoned one: an abandoned one ends in an error when drain closes the
+// pipe.
 func (w *lineWriter) ReadFrom(r io.Reader) (int64, error) {
 	buf := make([]byte, 32<<10)
 	var total int64

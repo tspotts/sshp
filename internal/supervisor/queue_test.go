@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -28,5 +29,14 @@ func TestFinishWithFailFastClosesTheQueueInTheSameStepAsTheFailure(t *testing.T)
 		if <-took {
 			t.Fatalf("iteration %d: a Slot took another Target after the failure was visible", i)
 		}
+	}
+}
+
+// --retries accepts any non-negative int, so the "of at most M" in the notice
+// must not wrap around at the top of the range.
+func TestRetryNoticeDoesNotOverflowAtTheLargestRetries(t *testing.T) {
+	got := retryNotice(1, math.MaxInt, attemptResult{exitCode: 255, pid: 1})
+	if want := "retrying (2/9223372036854775808): ssh exited 255"; got != want {
+		t.Errorf("retryNotice = %q, want %q", got, want)
 	}
 }

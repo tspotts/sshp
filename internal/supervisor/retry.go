@@ -83,7 +83,7 @@ func retryReason(r attemptResult) string {
 // retryNotice is the text of the stderr notice after Attempt n, which ended as
 // r, in a Run that allows retries retries.
 func retryNotice(n, retries int, r attemptResult) string {
-	return fmt.Sprintf("retrying (%d/%d): %s", n+1, retries+1, retryReason(r))
+	return fmt.Sprintf("retrying (%d/%d): %s", n+1, uint64(retries)+1, retryReason(r))
 }
 
 // halt cancels every pending and future retry delay. It is safe to call more

@@ -168,6 +168,34 @@ func TestHelpIsNotTakenFromValuesOrCommand(t *testing.T) {
 	}
 }
 
+// A help flag given an explicit false value asks for no help; the pre-scan
+// must agree with the flag parser about that.
+func TestHelpWithAFalseValueIsNotAHelpRequest(t *testing.T) {
+	for _, flag := range []string{"--help=false", "-h=false"} {
+		cfg, err := parse(t, "h\n", flag, "cmd")
+		if errors.Is(err, ErrHelp) {
+			t.Errorf("%s treated as a help request", flag)
+		} else if err != nil {
+			t.Errorf("%s cmd: %v", flag, err)
+		} else if !reflect.DeepEqual(cfg.Command, []string{"cmd"}) {
+			t.Errorf("%s cmd: command = %q", flag, cfg.Command)
+		}
+	}
+}
+
+// pflag reads any strconv.ParseBool value, so a valued help flag that is true
+// still asks for help, even with a command after it.
+func TestHelpWithATrueValueIsAHelpRequest(t *testing.T) {
+	for _, args := range [][]string{
+		{"--help=true"}, {"--help=1"}, {"--help=TRUE"}, {"--help=t"},
+		{"-h=true"}, {"-h=1"}, {"--help=1", "cmd"}, {"-ah=1", "cmd"},
+	} {
+		if _, err := parse(t, "h\n", args...); !errors.Is(err, ErrHelp) {
+			t.Errorf("Parse(%q) error = %v, want ErrHelp", args, err)
+		}
+	}
+}
+
 func TestVersion(t *testing.T) {
 	for _, args := range [][]string{{"-v"}, {"--version"}, {"-g", "-j", "-v"}, {"-v", "cmd"}} {
 		if _, err := parse(t, "", args...); !errors.Is(err, ErrVersion) {
@@ -184,6 +212,8 @@ func TestUsageErrors(t *testing.T) {
 		want  string // substring of the message
 	}{
 		{"unknown short", "h\n", []string{"-Z", "cmd"}, "-Z"},
+		{"empty file", "h\n", []string{"-f", "", "cmd"}, "--file"},
+		{"empty exec", "h\n", []string{"-x", "", "cmd"}, "--exec"},
 		{"unknown long", "h\n", []string{"--bogus", "cmd"}, "bogus"},
 		{"missing value", "h\n", []string{"-m"}, "-m"},
 		{"no command", "h\n", nil, "no command"},

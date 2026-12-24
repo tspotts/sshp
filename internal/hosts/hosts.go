@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Target is one entry from the hosts input, with the Label shown in output.
@@ -20,13 +21,21 @@ type Target struct {
 // ErrEmpty is returned by Parse when the input holds no Targets.
 var ErrEmpty = errors.New("no hosts specified")
 
+const utf8BOM = "\ufeff"
+
 // Parse reads the hosts input: one Target per line, in order. Blank lines and
-// lines whose first non-blank character is '#' are skipped, and a trailing CR
-// is tolerated. Duplicates are kept and lines may be any length. An entry that
-// starts with '-' or contains whitespace or control characters is rejected, as
-// is an input with no entries (ErrEmpty). trim selects Label trimming (-t).
+// lines whose first non-blank character is '#' are skipped, a trailing CR is
+// tolerated, and a leading UTF-8 byte-order mark is ignored. Duplicates are
+// kept and lines may be any length. An entry that starts with '-' or contains
+// whitespace or control characters is rejected, as is an input with no
+// entries (ErrEmpty). trim selects Label trimming (-t).
 func Parse(r io.Reader, trim bool) ([]Target, error) {
 	br := bufio.NewReader(r)
+	// A UTF-8 byte-order mark (Windows editors add one) is not part of the
+	// first entry; without this it would reach ssh and the Label.
+	if bom, err := br.Peek(len(utf8BOM)); err == nil && string(bom) == utf8BOM {
+		_, _ = br.Discard(len(utf8BOM))
+	}
 	var targets []Target
 	for n := 1; ; n++ {
 		line, err := br.ReadString('\n')
@@ -70,5 +79,9 @@ func abbrev(s string) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max] + "..."
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut-- // back up to a character boundary
+	}
+	return s[:cut] + "..."
 }

@@ -16,7 +16,8 @@ const (
 
 // ExitCode decides sshp's exit status for a finished Run. The order is:
 //
-//	3  a Run-level error (a failed write of the output other than EPIPE)
+//	3  a Run-level error (a failed write of the output other than EPIPE, or
+//	   failing to create a child's pipes)
 //	4  the Run was interrupted (a signal, or EPIPE on stdout)
 //	1  a Target failed
 //	0  otherwise

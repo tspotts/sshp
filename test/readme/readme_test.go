@@ -28,6 +28,19 @@ func readme(t *testing.T) string {
 
 // TestREADMELinksResolve: every relative link, and every absolute link into
 // this repo's main branch, names a file that exists in the tree.
+// headingAnchors returns the GitHub anchor of every heading in md: lower
+// case, spaces to hyphens, punctuation dropped.
+func headingAnchors(md string) map[string]bool {
+	anchors := map[string]bool{}
+	drop := regexp.MustCompile(`[^a-z0-9 _-]`)
+	for _, line := range strings.Split(md, "\n") {
+		if h := strings.TrimLeft(line, "#"); h != line && strings.HasPrefix(h, " ") {
+			anchors[strings.ReplaceAll(drop.ReplaceAllString(strings.ToLower(strings.TrimSpace(h)), ""), " ", "-")] = true
+		}
+	}
+	return anchors
+}
+
 func TestREADMELinksResolve(t *testing.T) {
 	links := regexp.MustCompile(`\]\(([^)\s]+)\)`).FindAllStringSubmatch(readme(t), -1)
 	if len(links) == 0 {
@@ -37,6 +50,9 @@ func TestREADMELinksResolve(t *testing.T) {
 		target := m[1]
 		switch {
 		case strings.HasPrefix(target, "#"):
+			if !headingAnchors(readme(t))[target[1:]] {
+				t.Errorf("link %q matches no heading in the README", m[1])
+			}
 			continue
 		case strings.HasPrefix(target, repoURL):
 			target = strings.TrimPrefix(target, repoURL)
@@ -136,12 +152,25 @@ func TestREADMEMatchesHelp(t *testing.T) {
 // TestREADMEExitCodes: the exit status table agrees with the supervisor.
 func TestREADMEExitCodes(t *testing.T) {
 	r := readme(t)
-	for _, code := range []int{
-		supervisor.ExitOK, supervisor.ExitTargetFail, supervisor.ExitUsage,
-		supervisor.ExitInternal, supervisor.ExitInterrupted,
+	// Each status's row must say what that status means, not just exist.
+	for code, meaning := range map[int]string{
+		supervisor.ExitOK:          "every Target succeeded",
+		supervisor.ExitTargetFail:  "a Target failed",
+		supervisor.ExitUsage:       "usage error",
+		supervisor.ExitInternal:    "internal error",
+		supervisor.ExitInterrupted: "interrupted",
 	} {
-		if row := fmt.Sprintf("| %d |", code); !strings.Contains(r, row) {
+		row := fmt.Sprintf("| %d |", code)
+		var line string
+		for _, l := range strings.Split(r, "\n") {
+			if strings.HasPrefix(l, row) {
+				line = l
+			}
+		}
+		if line == "" {
 			t.Errorf("README exit status table lacks a row starting %q", row)
+		} else if !strings.Contains(line, meaning) {
+			t.Errorf("README row %q does not say %q", line, meaning)
 		}
 	}
 }

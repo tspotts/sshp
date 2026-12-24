@@ -20,8 +20,8 @@ import (
 //
 //   - A Target counts as running from the moment a Slot takes it (it holds
 //     a Slot) until its last Attempt has ended, retry delays included, so the
-//     counts always add up: pending + running + ok + failed is the number of
-//     Targets. Pending ones are queued behind the -m cap. Once the queue is
+//     counts always add up: pending + running + ok + failed + interrupted +
+//     skipped is the number of Targets. Pending ones are queued behind the -m cap. Once the queue is
 //     closed (--fail-fast; shutdown later) the Targets nobody took are
 //     counted as skipped instead of pending, because they never will start.
 //   - "Finished ok" and "failed" use TargetResult.Failed, so a Target that

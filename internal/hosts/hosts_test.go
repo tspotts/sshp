@@ -132,3 +132,27 @@ func TestParseReadError(t *testing.T) {
 		t.Errorf("error = %v, want a read error", err)
 	}
 }
+
+// Windows editors save UTF-8 files with a byte-order mark. It is not part of
+// the first entry (or comment) and must not reach ssh or the Label.
+func TestParseIgnoresALeadingByteOrderMark(t *testing.T) {
+	for _, input := range []string{"\ufeffweb1\nweb2\n", "\ufeff# hosts\nweb1\nweb2\n"} {
+		got := targetArgs(parse(t, input))
+		if want := []string{"web1", "web2"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("Parse(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+// An error message that quotes a long entry shortens it on a character
+// boundary, so a multibyte character is never cut in half.
+func TestParseErrorShortensLongEntriesOnACharacterBoundary(t *testing.T) {
+	entry := "-" + strings.Repeat("a", 62) + "é" + strings.Repeat("b", 10)
+	_, err := Parse(strings.NewReader(entry+"\n"), false)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if strings.Contains(err.Error(), `\xc3`) {
+		t.Errorf("error cuts a character in half: %v", err)
+	}
+}

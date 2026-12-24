@@ -185,6 +185,9 @@ func Parse(args []string, stdin io.Reader, getenv func(string) string) (*Config,
 	if err := fs.Parse(args); err != nil {
 		return nil, &UsageError{Msg: err.Error()}
 	}
+	if f.help { // --help=true, --help=1 and the like: valued forms the pre-scan leaves to pflag
+		return nil, ErrHelp
+	}
 	if f.version {
 		return nil, ErrVersion
 	}
@@ -203,6 +206,14 @@ func Parse(args []string, stdin io.Reader, getenv func(string) string) (*Config,
 		Quiet:      f.quiet,
 		SSHOptions: append(append([]string(nil), f.options...), "BatchMode=yes"),
 		Command:    fs.Args(),
+	}
+
+	// An empty value is never what was meant: -f "" would quietly read stdin
+	// and -x "" would fail only when the program is looked up.
+	for _, name := range []string{"file", "exec"} {
+		if fs.Changed(name) && fs.Lookup(name).Value.String() == "" {
+			return nil, usageErrorf("--%s needs a non-empty value", name)
+		}
 	}
 
 	var err error
@@ -305,7 +316,11 @@ func helpRequested(fs *pflag.FlagSet, args []string) bool {
 		case strings.HasPrefix(arg, "--"):
 			name, _, hasValue := strings.Cut(arg[2:], "=")
 			if name == "help" {
-				return true
+				// --help=<value> is the parser's to judge (see Parse).
+				if !hasValue {
+					return true
+				}
+				continue
 			}
 			if !hasValue && takesValue(fs.Lookup(name)) {
 				i++
@@ -314,6 +329,10 @@ func helpRequested(fs *pflag.FlagSet, args []string) bool {
 			shorts := arg[1:]
 			for j := 0; j < len(shorts); j++ {
 				if shorts[j] == 'h' {
+					// -h=<value> is the parser's to judge (see Parse).
+					if strings.HasPrefix(shorts[j+1:], "=") {
+						break
+					}
 					return true
 				}
 				if takesValue(fs.ShorthandLookup(shorts[j : j+1])) {

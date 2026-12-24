@@ -98,7 +98,7 @@ func TestCaskClearsQuarantine(t *testing.T) {
 	requireAll(t, ".goreleaser.yaml", c,
 		"install_steps:",
 		"on_macos do",
-		`run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ `+"`{{staged_path}}`"+` }}/sshp"]`,
+		`run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/sshp"]`,
 	)
 }
 

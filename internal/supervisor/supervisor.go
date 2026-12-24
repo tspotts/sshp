@@ -17,10 +17,11 @@
 //     the Attempt loop: retries (retry.go) wrap runAttempt there, keeping the
 //     Slot, and never retry an attemptResult with timedOut set.
 //   - Options.Clock and Options.Rand are the injected time and randomness.
-//     Everything that waits or measures time goes through s.clock (Now and
-//     timers; see package clock and its Fake), never the time package, so
-//     tests drive deadlines, the kill grace, retry delays and elapsed
-//     times without sleeping. The zero values mean the real ones.
+//     Deadlines, the kill grace, retry delays and elapsed times go through
+//     s.clock (Now and timers; see package clock and its Fake), so tests drive
+//     them without sleeping. The one exception is the bounded pipe drain
+//     (drain and stallMeter), which uses the real time package: it measures
+//     how long real I/O stays blocked. The zero values mean the real clock.
 //   - escalate (escalate.go) is the one SIGTERM-then-SIGKILL implementation,
 //     shared by a timeout and by shutdown.
 //   - The Supervisor value is the handle for Interrupt and Force (shutdown.go)
@@ -44,9 +45,9 @@
 //   - A child is waited for with cmd.Wait, which returns once the process has
 //     exited and both pipes reached EOF: that is the Slot-release rule. A child
 //     that closes its pipes but keeps running therefore keeps its Slot. The
-//     drain is bounded by cmd.WaitDelay (DefaultWaitDelay, 2s): when a leaked
-//     pipe holder (a ControlMaster, say) keeps a pipe open past that, os/exec
-//     closes it, the Slot is freed and a "[label] warning: ..." Message about
+//     drain is bounded by drain (DefaultWaitDelay, 2s, not counting time spent
+//     blocked delivering output): when a leaked pipe holder (a ControlMaster,
+//     say) keeps a pipe open past that, runAttempt closes it, the Slot is freed and a "[label] warning: ..." Message about
 //     the abandoned pipe goes to stderr. Whether a pipe was abandoned is
 //     judged by lineWriter.ReadFrom seeing EOF, not by the exit status, so the
 //     warning also appears when ssh failed. The Target's result is still the
@@ -211,7 +212,7 @@ type Options struct {
 // WaitDelay (or for ever); this bounds both.
 const ForceDrain = 250 * time.Millisecond
 
-// DefaultWaitDelay is cmd.WaitDelay for every child: the time a Slot waits,
+// DefaultWaitDelay is the drain bound for every child: the time a Slot waits,
 // after ssh exited, for its output to reach end of file.
 const DefaultWaitDelay = 2 * time.Second
 
@@ -337,8 +338,8 @@ func New(o Options) (*Supervisor, error) {
 
 // Run executes the command against every Target and returns when all are
 // finished and all output has been written. The error is a Run-level failure
-// (currently only a failed write of the output); Target failures are in the
-// Result.
+// (a failed write of the output, or failing to create a child's pipes);
+// Target failures are in the Result.
 func (s *Supervisor) Run() (Result, error) {
 	events := make(chan output.Event, 256)
 	s.emit.Lock()
@@ -446,8 +447,8 @@ type attemptResult struct {
 }
 
 // runTarget occupies a Slot for the Target's whole life: all its Attempts and
-// the delays between them (see retry.go). A timed-out
-// Attempt is final: the remote command may have run, so it is never retried.
+// the delays between them (see retry.go). A timed-out Attempt is final: the
+// remote command may have run, so it is never retried.
 func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.Event) TargetResult {
 	n := s.running.Add(1)
 	defer s.running.Add(-1)

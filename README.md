@@ -20,7 +20,7 @@ sshp runs the `ssh` found on `PATH` (or the program named by `-x`), so OpenSSH m
 sshp [options] command ...
 ```
 
-The hosts come from a file (`-f`) or from stdin, one per line. Blank lines and lines starting with `#` are ignored. Each entry is a Target: it is handed to `ssh` unchanged (`host`, `user@host`, an IP address, `ssh://user@host:port`, a `~/.ssh/config` alias). Everything after the first word that is not an option, or after `--`, is the remote command.
+The hosts come from a file (`-f`) or from stdin, one per line. Blank lines and lines whose first non-blank character is `#` are ignored; a leading UTF-8 byte-order mark is too. There are no inline comments. Each entry is a Target and is handed to `ssh` unchanged, so it may not start with `-` or contain whitespace or control characters (that includes trailing spaces), and an input with no entries is an error; both are usage errors (exit 2). Entries can be `host`, `user@host`, an IP address, `ssh://user@host:port` or a `~/.ssh/config` alias. Everything after the first word that is not an option, or after `--`, is the remote command.
 
 ```
 sshp uname -v < hosts
@@ -40,7 +40,7 @@ There are three output modes. Line mode (the default) prefixes every line with t
 | 0 | every Target succeeded (also `-n`, `-h` and `-v`) |
 | 1 | a Target failed: non-zero exit, killed by a signal (shown as 128 plus the signal number), timed out, or could not be started |
 | 2 | usage error |
-| 3 | internal error: `ssh` not found, a failed write to the output other than a closed pipe |
+| 3 | internal error: `ssh` not found, a failed write to the output other than a closed pipe, failing to create a child's pipes |
 | 4 | the Run was interrupted |
 
 When more than one applies, 3 wins over 4, and 4 wins over 1. Skipped Targets are listed but are not failures.
@@ -63,12 +63,13 @@ The deliberate departures from sshp v1.1.5, and the additions. Anything not list
 ### Added
 
 - **`--timeout <duration>`** (for example `30s` or `2m`): a limit per Target, none by default. It applies to each Attempt, counted from when the `ssh` process starts, so time waiting for a Slot or sleeping before a retry does not count. At the limit sshp sends SIGTERM, then SIGKILL after 3s if `ssh` is still running. The Target counts as failed (exit 1), is reported as `timed out after <duration>` on stderr, and is never retried, because the remote command may already have run.
-- **`--retries <n>`** (default 0) and **`--retry-delay <duration>`** (default `2s`). A Target is retried only when `ssh` exits with status 255 or cannot be started, never when the remote command fails with some other status. The delay doubles with each retry and is scaled randomly by 0.5 to 1.5. A retrying Target keeps its Slot. Line and group modes announce each retry on stderr, for example `[web1] retrying (2/3): ssh exited 255`, meaning Attempt 2 of at most 3; join mode keeps only the last Attempt's output, and `-e` adds the Attempt count once there is more than one. Status 255 is also what a remote command that exits 255 returns through `ssh`, and the two cannot be told apart, so do not use `--retries` with commands that are unsafe to run twice.
+- **`--retries <n>`** (default 0) and **`--retry-delay <duration>`** (default `2s`). A Target is retried only when `ssh` exits with status 255 or cannot be started, never when the remote command fails with some other status. The delay doubles with each retry and is scaled randomly by 0.5 to 1.5. A retrying Target keeps its Slot. Every output mode announces each retry on stderr, for example `[web1] retrying (2/3): ssh exited 255`, meaning Attempt 2 of at most 3; join mode keeps only the last Attempt's output, and `-e` adds the Attempt count once there is more than one. Status 255 is also what a remote command that exits 255 returns through `ssh`, and the two cannot be told apart, so do not use `--retries` with commands that are unsafe to run twice.
 - **`--fail-fast`**: once a Target has failed, with its retries used up (a timeout counts), no further Targets are started. Running ones finish, the ones never started are listed on stderr as Skipped (`[sshp] skipped 2 targets: web3, web4`), and the exit status is 1.
 - **`--max-output-length <num>`**: see above.
 
 ### Signals
 
+- A signal that was already ignored when sshp started stays ignored, for example the SIGINT of a background job (`sshp ... &`) or the SIGHUP under `nohup`; use SIGTERM there.
 - The first SIGINT, SIGTERM or SIGHUP stops starting Targets, cancels pending retry delays, sends SIGTERM to every running `ssh`, prints what they still write, lists the Skipped Targets, and exits 4. sshp says so on stderr (`SIGINT received, terminating N running (signal again to force)`). Child exits after that point are reported as interrupted, not as failures or retries. An `ssh` still running 3s after SIGTERM is sent SIGKILL.
 - A second signal sends SIGKILL to everything left at once, without further draining, and exits 4.
 - In join mode an interrupted Run prints `interrupted: M of N finished`, the finished groups, then separate lists of Targets that were still running and Targets that were skipped.
