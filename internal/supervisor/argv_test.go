@@ -3,6 +3,7 @@ package supervisor_test
 import (
 	"fmt"
 	"slices"
+	"syscall"
 	"testing"
 
 	"github.com/tspotts/sshp/internal/supervisor"
@@ -79,6 +80,12 @@ func TestExitCode(t *testing.T) {
 		{"a target failed", supervisor.Result{Failed: 2}, nil, 1},
 		{"run error", supervisor.Result{}, boom, 3},
 		{"run error beats target failures", supervisor.Result{Failed: 1}, boom, 3},
+		{"interrupted", supervisor.Result{Interrupted: true}, nil, 4},
+		{"interrupted beats target failures", supervisor.Result{Interrupted: true, Failed: 2}, nil, 4},
+		{"run error beats interrupted", supervisor.Result{Interrupted: true}, boom, 3},
+		{"run error beats interrupted and target failures", supervisor.Result{Interrupted: true, Failed: 1}, boom, 3},
+		{"closed stdout is an interrupt", supervisor.Result{}, fmt.Errorf("writing output: %w", syscall.EPIPE), 4},
+		{"closed stdout beats target failures", supervisor.Result{Failed: 1}, fmt.Errorf("writing output: %w", syscall.EPIPE), 4},
 	} {
 		if got := supervisor.ExitCode(tc.res, tc.err); got != tc.want {
 			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)

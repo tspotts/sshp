@@ -14,11 +14,20 @@ const (
 	ExitInterrupted = 4
 )
 
-// ExitCode decides sshp's exit status for a finished Run, in this order: a
-// Run-level error is 3, an interrupted Run is 4, a failed Target is 1,
-// otherwise 0. So 4 beats 1, and 3 beats both. A write error that is EPIPE
-// (stdout closed, as in "sshp ... | head -1") is not a Run-level error but an
-// interrupt: the Run was cut short because nobody reads its output.
+// ExitCode decides sshp's exit status for a finished Run. The order is:
+//
+//	3  a Run-level error (a failed write of the output other than EPIPE)
+//	4  the Run was interrupted (a signal, or EPIPE on stdout)
+//	1  a Target failed
+//	0  otherwise
+//
+// The decisions (issues #6 and #20) give two of the three relations: 4 beats 1,
+// and Run-level failures are 3. They leave 3 against 4 open; 3 wins here
+// because a lost write means the output the user got is incomplete in a way
+// the interrupt does not explain, which is exactly what "internal error"
+// is for. A write error that is EPIPE (stdout closed, as in "sshp ... |
+// head -1") is not a Run-level error but an interrupt: the Run was cut short
+// because nobody reads its output, so it is 4 even with Targets failed.
 func ExitCode(res Result, err error) int {
 	switch {
 	case err != nil && !errors.Is(err, syscall.EPIPE):
