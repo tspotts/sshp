@@ -6,10 +6,22 @@
 //
 // The supervisor and the printer meet at a stream of Events. The supervisor
 // produces them from many goroutines; Printer.Run is the single consumer.
-// Today there is one renderer, line mode. The group and join modes, colour,
-// -e exit lines, retry messages and skipped lists are further Event kinds
-// and further renderers behind (*Printer).handle; none of them changes the
-// supervisor's side of the contract beyond sending more kinds of Event.
+// Today there is one renderer, line mode. The group and join modes, retry
+// messages and skipped lists are further Event kinds and further renderers
+// behind (*Printer).handle; none of them changes the supervisor's side of the
+// contract beyond sending more kinds of Event.
+//
+// Presentation settings travel in Options. Colour is a Painter per stream
+// (see painter.go): a renderer never writes an escape code itself, it asks the
+// Painter, so -c, NO_COLOR and "stdout is not a terminal" work for every
+// renderer. Painter.Header is the "[label]" that group mode will put on a line
+// of its own and join mode will reuse for its host lists.
+//
+// -e and -d are rendered from one KindExit Event, which carries the pid, exit
+// status, elapsed time and Attempt count; the supervisor always sends it and
+// Options decides what is shown. When retries arrive nothing in the supervisor
+// contract changes: Attempts is already there, and exitLine appends it to the
+// parenthesis once it is above 1 ("(T ms, 3 attempts)").
 //
 // Unspecified choices made here:
 //
@@ -17,14 +29,30 @@
 //     a line is never split and output is flushed per line even when stdout
 //     is a pipe. Run does not wrap the writers in a buffer.
 //   - A line is "[label] text\n"; text is passed through byte for byte, so
-//     CR and UTF-8 survive.
+//     CR and UTF-8 survive. With colour on, the text and its newline are
+//     wrapped in the stream colour, as upstream does.
+//   - Child stdout goes to stdout and child stderr to stderr (green and red
+//     when coloured); upstream merged both onto stdout.
 //   - Message events (sshp's own diagnostics about a Target, e.g. a spawn
-//     failure) go to stderr as "[label] text\n".
+//     failure) go to stderr as "[label] text\n", labelled even under -a.
+//   - -e prints "[label] exited: N (T ms)" on stdout, always with the Label
+//     (upstream ignored -a there). The status is green for 0 and red
+//     otherwise. T is whole milliseconds. Targets that never started (spawn
+//     failures) have no exit line; their diagnostic says why.
+//   - -d lines go to stderr, as "[sshp] <text>", for the startup summary
+//     (written by main with Painter.DebugLine), "<pid> <dest> spawned", and
+//     "<pid> <label> exited: N (T ms)". Upstream's -d replaced the -e line;
+//     here -d and -e both print, on different streams.
+//   - -s discards child output only. Diagnostics, -e and -d lines still print.
 //   - After the first write error Run keeps consuming events and discarding
 //     them, so no producer ever blocks, and returns that first error.
 package output
 
-import "io"
+import (
+	"io"
+	"strconv"
+	"time"
+)
 
 // Stream says which of the child's streams a line came from.
 type Stream int
@@ -44,6 +72,10 @@ const (
 	KindLine Kind = iota
 	// KindMessage is a diagnostic from sshp about a Target.
 	KindMessage
+	// KindExit reports that a Target's child exited (shown by -e and -d).
+	KindExit
+	// KindDebug is a -d line that is not about an exit, such as "spawned".
+	KindDebug
 )
 
 // Event is one thing for the printer to present.
@@ -52,6 +84,12 @@ type Event struct {
 	Label  string
 	Stream Stream // KindLine only
 	Text   string // the line without its newline, or the message
+
+	// KindExit only.
+	Pid      int
+	ExitCode int
+	Elapsed  time.Duration // from the Target's first spawn to its last reap
+	Attempts int           // how many Attempts the Target took, at least 1
 }
 
 // Line is an Event for one line of a child's output.
@@ -64,15 +102,49 @@ func Message(label, text string) Event {
 	return Event{Kind: KindMessage, Label: label, Text: text}
 }
 
+// Options are the presentation settings of a Run. The zero value is plain
+// line mode: no colour, every line prefixed with its Label.
+type Options struct {
+	// Stdout and Stderr colour what is written to each stream. They are
+	// separate because stdout can be a terminal while stderr is a file.
+	Stdout, Stderr Painter
+
+	// Anonymous (-a) drops the Label prefix from child output. Diagnostics
+	// about a Target keep theirs, and so do -e lines, which are about nothing
+	// else.
+	Anonymous bool
+	// Silent (-s) discards child output; everything sshp itself says about a
+	// Target (diagnostics, -e lines, -d lines) still prints.
+	Silent bool
+	// ExitCodes (-e) prints "[label] exited: N (T ms)" on stdout when a
+	// Target finishes.
+	ExitCodes bool
+	// Debug (-d) enables KindDebug events and the "[sshp] pid label exited"
+	// line, both on stderr.
+	Debug bool
+}
+
+// Exit is an Event for the end of a Target: the exit status of its final
+// Attempt (pid is that child's), how long the Target took, and how many
+// Attempts it needed.
+func Exit(label string, pid, code int, elapsed time.Duration, attempts int) Event {
+	return Event{Kind: KindExit, Label: label, Pid: pid, ExitCode: code, Elapsed: elapsed, Attempts: attempts}
+}
+
+// Debug is an Event for a -d line such as "4321 web1 spawned". It is shown
+// only with Options.Debug.
+func Debug(text string) Event { return Event{Kind: KindDebug, Text: text} }
+
 // Printer renders Events onto stdout and stderr.
 type Printer struct {
 	stdout, stderr io.Writer
+	opts           Options
 	err            error
 }
 
 // NewPrinter returns a Printer writing to stdout and stderr.
-func NewPrinter(stdout, stderr io.Writer) *Printer {
-	return &Printer{stdout: stdout, stderr: stderr}
+func NewPrinter(stdout, stderr io.Writer, opts Options) *Printer {
+	return &Printer{stdout: stdout, stderr: stderr, opts: opts}
 }
 
 // Run renders events until the channel is closed, and returns the first write
@@ -88,11 +160,69 @@ func (p *Printer) Run(events <-chan Event) error {
 
 // handle renders one Event in line mode.
 func (p *Printer) handle(e Event) error {
-	line := "[" + e.Label + "] " + e.Text + "\n"
-	w := p.stderr
-	if e.Kind == KindLine && e.Stream == Stdout {
-		w = p.stdout
+	switch e.Kind {
+	case KindLine:
+		if p.opts.Silent {
+			return nil
+		}
+		w, paint, color := p.stdout, p.opts.Stdout, ColorGreen
+		if e.Stream == Stderr {
+			w, paint, color = p.stderr, p.opts.Stderr, ColorRed
+		}
+		line := paint.Paint(color, e.Text+"\n")
+		if !p.opts.Anonymous {
+			line = paint.Header(e.Label) + " " + line
+		}
+		_, err := io.WriteString(w, line)
+		return err
+	case KindExit:
+		if p.opts.Debug {
+			if _, err := io.WriteString(p.stderr, p.opts.Stderr.DebugLine(debugExit(p.opts.Stderr, e))); err != nil {
+				return err
+			}
+		}
+		if p.opts.ExitCodes {
+			_, err := io.WriteString(p.stdout, exitLine(p.opts.Stdout, e))
+			return err
+		}
+		return nil
+	case KindDebug:
+		if p.opts.Debug {
+			_, err := io.WriteString(p.stderr, p.opts.Stderr.DebugLine(e.Text))
+			return err
+		}
+		return nil
+	default: // KindMessage
+		_, err := io.WriteString(p.stderr, p.opts.Stderr.Header(e.Label)+" "+e.Text+"\n")
+		return err
 	}
-	_, err := io.WriteString(w, line)
-	return err
+}
+
+// exitLine is the -e line: "[label] exited: N (T ms)". After retries the
+// Attempt count joins the parenthesis: "(T ms, 3 attempts)". Status is green
+// for 0 and red otherwise, the numbers are magenta.
+func exitLine(paint Painter, e Event) string {
+	return paint.Header(e.Label) + " exited: " + status(paint, e.ExitCode) + " " + timing(paint, e) + "\n"
+}
+
+// debugExit is the -d form of the exit line, without the "[sshp] " prefix.
+func debugExit(paint Painter, e Event) string {
+	return paint.Paint(ColorMagenta, strconv.Itoa(e.Pid)) + " " + paint.Paint(ColorCyan, e.Label) +
+		" exited: " + status(paint, e.ExitCode) + " " + timing(paint, e)
+}
+
+func status(paint Painter, code int) string {
+	color := ColorRed
+	if code == 0 {
+		color = ColorGreen
+	}
+	return paint.Paint(color, strconv.Itoa(code))
+}
+
+func timing(paint Painter, e Event) string {
+	s := "(" + paint.Paint(ColorMagenta, strconv.FormatInt(e.Elapsed.Milliseconds(), 10)) + " ms"
+	if e.Attempts > 1 {
+		s += ", " + paint.Paint(ColorMagenta, strconv.Itoa(e.Attempts)) + " attempts"
+	}
+	return s + ")"
 }
