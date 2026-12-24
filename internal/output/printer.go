@@ -12,6 +12,11 @@
 // supervisor's side of the
 // contract beyond sending more kinds of Event.
 //
+// The Skipped listing (KindSkipped, see skippedLine) is one such Event: sent
+// once, last, for the Targets that never started. It is sshp's own message, so
+// it goes to stderr in every mode, and in join mode it is written after the
+// summary, which only covers the Targets that finished.
+//
 // Presentation settings travel in Options. Colour is a Painter per stream
 // (see painter.go): a renderer never writes an escape code itself, it asks the
 // Painter, so -c, NO_COLOR and "stdout is not a terminal" work for every
@@ -89,6 +94,8 @@ const (
 	// its number, at least 2). Only join mode uses it: it throws away the
 	// output of the Attempts before.
 	KindAttempt
+	// KindSkipped lists the Targets that never started; see Skipped.
+	KindSkipped
 )
 
 // Event is one thing for the printer to present.
@@ -109,6 +116,9 @@ type Event struct {
 
 	// KindStatus only.
 	Report StatusReport
+
+	// KindSkipped only: the Labels of the Skipped Targets, in input order.
+	Labels []string
 }
 
 // Line is an Event for one line of a child's output.
@@ -139,6 +149,13 @@ func AttemptStart(i int, label string, n int) Event {
 // Done is an Event for the Target at index i being finished, sent after every
 // Event about its output.
 func Done(i int, label string) Event { return Event{Kind: KindDone, Label: label, Target: i} }
+
+// Skipped is an Event listing the Labels, in input order, of the Targets that
+// were never started because the Run stopped launching them (--fail-fast, an
+// interrupt). The supervisor sends at most one, after every other Event of
+// the Run; an empty list is not sent. It is always shown, whatever -s, -a,
+// -d and -e say: it is sshp's own account of what did not run.
+func Skipped(labels []string) Event { return Event{Kind: KindSkipped, Labels: labels} }
 
 // Options are the presentation settings of a Run. The zero value is plain
 // line mode: no colour, every line prefixed with its Label.
@@ -184,6 +201,7 @@ type Printer struct {
 	join           *joinState
 	err            error
 	group          groupState
+	skipped        []string // join mode: the listing, written after the summary
 }
 
 // NewPrinter returns a Printer writing to stdout and stderr.
@@ -205,6 +223,10 @@ func (p *Printer) Run(events <-chan Event) error {
 	}
 	if p.join != nil && p.err == nil {
 		_, p.err = io.WriteString(p.stdout, p.join.summary(p.opts.Stdout))
+	}
+	if p.skipped != nil && p.err == nil {
+		// Join mode holds the listing back so that it follows the summary.
+		_, p.err = io.WriteString(p.stderr, skippedLine(p.opts.Stderr, p.skipped))
 	}
 	return p.err
 }
@@ -251,6 +273,13 @@ func (p *Printer) handle(e Event) error {
 			return err
 		}
 		return nil
+	case KindSkipped:
+		if p.join != nil {
+			p.skipped = e.Labels
+			return nil
+		}
+		_, err := io.WriteString(p.stderr, skippedLine(p.opts.Stderr, e.Labels))
+		return err
 	case KindStatus:
 		_, err := io.WriteString(p.stderr, e.Report.render(p.opts.Stderr))
 		return err
@@ -258,6 +287,27 @@ func (p *Printer) handle(e Event) error {
 		_, err := io.WriteString(p.stderr, p.opts.Stderr.Header(e.Label)+" "+e.Text+"\n")
 		return err
 	}
+}
+
+// skippedLine is the listing of Skipped Targets, one line on stderr:
+//
+//	[sshp] skipped 3 targets: web3, web4, web5
+//
+// It reads "1 target" for one. It is the -d header, so it is coloured, or not,
+// the same way; the count is magenta and the Labels cyan.
+func skippedLine(paint Painter, labels []string) string {
+	noun := " targets:"
+	if len(labels) == 1 {
+		noun = " target:"
+	}
+	text := "skipped " + paint.Paint(ColorMagenta, strconv.Itoa(len(labels))) + noun
+	for i, l := range labels {
+		if i > 0 {
+			text += ","
+		}
+		text += " " + paint.Paint(ColorCyan, l)
+	}
+	return paint.DebugLine(text)
 }
 
 // exitLine is the -e line: "[label] exited: N (T ms)". After retries the

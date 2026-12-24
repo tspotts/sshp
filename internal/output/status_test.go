@@ -71,3 +71,14 @@ func TestStatusHeaderIsColouredLikeDebugLines(t *testing.T) {
 		t.Errorf("got %q, want %q", errOut.writes[0], want)
 	}
 }
+
+func TestStatusReportMentionsSkippedOnlyWhenThereAreSome(t *testing.T) {
+	var out, errOut recorder
+	err := output.NewPrinter(&out, &errOut, output.Options{}).Run(feed(output.Status(output.StatusReport{OK: 1, Failed: 1, Skipped: 3})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "[sshp] status: 0 pending, 0 running, 1 finished ok, 1 failed, 3 skipped\n"; errOut.writes[0] != want {
+		t.Errorf("got %q, want %q", errOut.writes[0], want)
+	}
+}

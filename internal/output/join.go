@@ -217,9 +217,11 @@ func (s *joinState) counts() (unstarted, inFlight, finished int) {
 	return len(s.in(Unstarted)), len(s.in(InFlight)), len(s.in(Finished))
 }
 
-// summary is the complete-Run rendering: every Target, whatever its state.
+// summary is the rendering at the end of the Run: the Targets that finished.
+// Skipped ones (never started) are left out, since they have no output, not
+// even none; (K/N) still counts against all of them.
 func (s *joinState) summary(paint Painter) string {
-	return s.group(paint, s.targets)
+	return s.group(paint, s.in(Finished))
 }
 
 // group renders ts as the join summary: the number of unique outputs, then
