@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -273,5 +274,34 @@ func TestColor(t *testing.T) {
 				t.Errorf("color = %v, want %v", cfg.Color, tt.want)
 			}
 		})
+	}
+}
+
+// Upstream's numeric bounds were [1, INT_MAX]; INT_MAX itself was accepted
+// and one past it was not (the overflow row of its test_00).
+func TestLimitsAcceptTheUpstreamMaximum(t *testing.T) {
+	cfg := mustParse(t, "h\n", "-m", "2147483647", "--max-output-length", "2147483647", "cmd")
+	if cfg.MaxJobs != 2147483647 || cfg.MaxOutputLength != 2147483647 {
+		t.Errorf("got MaxJobs=%d MaxOutputLength=%d", cfg.MaxJobs, cfg.MaxOutputLength)
+	}
+	if cfg := mustParse(t, "h\n", "-m", "1", "cmd"); cfg.MaxJobs != 1 {
+		t.Errorf("MaxJobs = %d", cfg.MaxJobs)
+	}
+}
+
+// Upstream capped the argument vector (126 -o, 253 remote words); ours has no
+// cap, so -o and -i repeat, and the command grows, without limit.
+func TestRepeatedSSHFlagsAndLongCommandsAreNotCapped(t *testing.T) {
+	var args, wantOpts, wantIDs, wantCmd []string
+	for i := range 300 {
+		args = append(args, "-o", fmt.Sprintf("O%d=1", i), "-i", fmt.Sprintf("k%d", i))
+		wantOpts = append(wantOpts, fmt.Sprintf("O%d=1", i))
+		wantIDs = append(wantIDs, fmt.Sprintf("k%d", i))
+		wantCmd = append(wantCmd, fmt.Sprintf("w%d", i))
+	}
+	cfg := mustParse(t, "h\n", append(args, wantCmd...)...)
+	if !reflect.DeepEqual(cfg.SSHOptions, append(wantOpts, "BatchMode=yes")) ||
+		!reflect.DeepEqual(cfg.Identities, wantIDs) || !reflect.DeepEqual(cfg.Command, wantCmd) {
+		t.Errorf("got %d options, %d identities, %d command words", len(cfg.SSHOptions), len(cfg.Identities), len(cfg.Command))
 	}
 }

@@ -32,6 +32,18 @@ func TestParseAcceptsAndOrders(t *testing.T) {
 	}
 }
 
+// Every destination form upstream's test_05 accepts reaches ssh verbatim,
+// including ones that are not valid addresses: ssh is the judge of those.
+func TestParsePassesDestinationFormsThroughVerbatim(t *testing.T) {
+	want := []string{
+		"alias", "user@host", "192.168.1.1", "user@192.168.1.1", "[2001:db8::1]",
+		"[2001:db8::2001:db8::11]", "ssh://user@host:2222", "ssh://[2001:db8::1]:22", "host.example.com",
+	}
+	if got := dests(parse(t, strings.Join(want, "\n")+"\n")); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 func TestParseKeepsDuplicates(t *testing.T) {
 	want := []string{"a", "b", "a"}
 	if got := dests(parse(t, "a\nb\na\n")); !reflect.DeepEqual(got, want) {

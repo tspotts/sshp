@@ -372,3 +372,38 @@ func TestSignalEPIPEOnStdoutTerminatesChildrenSilentlyAndExitsFour(t *testing.T)
 		}
 	}
 }
+
+// Upstream's issue 23: a child that closed its output but kept running, or
+// whose grandchild still holds the pipe, must not block shutdown.
+func TestSignalChildThatClosedItsOutputDoesNotBlockShutdown(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		steps []fakessh.Step
+	}{
+		{"closed output", []fakessh.Step{fakessh.Stdout("closing"), fakessh.CloseOutput(), fakessh.Gate()}},
+		{"pipe held by a grandchild", []fakessh.Step{fakessh.Stdout("closing"), fakessh.HoldPipe(), fakessh.Gate()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, fakessh.Scenario{"quiet": {tc.steps}, "next": {{fakessh.Stdout("never")}}}, 1, "quiet", "next")
+			h.opts.WaitDelay = 50 * time.Millisecond
+			h.liveOutput()
+			s, wait := h.startSup(t)
+			h.WaitStarted("quiet")
+
+			s.Interrupt(syscall.SIGTERM)
+			res, err := wait()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(h.State.Signals("quiet", 1), ","); got != "SIGTERM" {
+				t.Errorf("quiet received %q, want SIGTERM", got)
+			}
+			if h.attempts("next") != 0 {
+				t.Error("next was started after the signal")
+			}
+			if !res.Interrupted || supervisor.ExitCode(res, err) != supervisor.ExitInterrupted {
+				t.Errorf("result %+v exit %d, want interrupted and exit 4", res, supervisor.ExitCode(res, err))
+			}
+		})
+	}
+}
