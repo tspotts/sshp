@@ -28,6 +28,11 @@ archives:
 checksum:
   name_template: checksums.txt
 
+# No generated changelog: the annotated tag's message is the release notes
+# (see release.yml and docs/releasing.md).
+changelog:
+  disable: true
+
 release:
   draft: false
 

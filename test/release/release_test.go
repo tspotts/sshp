@@ -67,6 +67,28 @@ func TestGoreleaserConfig(t *testing.T) {
 	}
 }
 
+// TestReleaseNotesComeFromTheTagMessage: goreleaser's generated changelog is
+// off; the annotated tag's message is the release notes, and a tag without one
+// fails the release instead of publishing an empty body.
+func TestReleaseNotesComeFromTheTagMessage(t *testing.T) {
+	c := code(read(t, ".goreleaser.yaml"))
+	requireAll(t, ".goreleaser.yaml", c, "changelog:", "disable: true")
+	w := code(read(t, ".github", "workflows", "release.yml"))
+	requireAll(t, "release.yml", w,
+		"%(contents)",
+		"--release-notes=${{ runner.temp }}/release-notes.md",
+		"gh release edit",
+		"--notes-file",
+		"has no message",
+		"cat-file -t",
+		"is not annotated",
+		"grep -q '[^[:space:]]'",
+	)
+	if strings.Index(w, "%(contents)") > strings.Index(w, "goreleaser/goreleaser-action") {
+		t.Error("release.yml must read the tag message before goreleaser runs")
+	}
+}
+
 // TestCaskClearsQuarantine: the binary is unsigned, so the cask must remove the
 // quarantine flag after install, on macOS only.
 func TestCaskClearsQuarantine(t *testing.T) {

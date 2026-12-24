@@ -21,12 +21,14 @@ Versions are SemVer tags, `vX.Y.Z`, starting at v0.1.0. `sshp -v` prints the tag
    ```
 
    Look at `dist/homebrew/Casks/sshp.rb`: it should contain the `xattr -dr com.apple.quarantine` step, and `dist/sshp_*_<os>_<arch>/sshp -v` should print the snapshot version.
-3. Tag and push. An annotated tag is not required, but is conventional:
+3. Tag and push. The tag must be annotated, and its message is the release notes shown on the GitHub Release (there is no generated changelog). A lightweight tag, or a tag with an empty message, fails the release before anything is published. Write the notes in the editor:
 
    ```
-   git tag -a v0.1.0 -m "v0.1.0"
+   git tag -a v0.1.0
    git push origin v0.1.0
    ```
+
+   or inline, for a short note: `git tag -a v0.1.0 -m "First release: ..."`.
 
 4. Watch the `Release` run in Actions. When it is green, check the GitHub Release has four tarballs and `checksums.txt`, and that the tap has a new commit.
 5. Try it: `brew install tspotts/sshp/sshp`, then `sshp -v`. Use the qualified name, because homebrew-core has its own `sshp` formula.
