@@ -35,14 +35,21 @@
 //     process environment.
 //   - Children's stdin is nil, which os/exec connects to /dev/null.
 //   - A child is waited for with cmd.Wait, which returns once the process has
-//     exited and both pipes reached EOF. That is the Slot-release rule; bounding
-//     the drain of leaked pipes (WaitDelay) is #15's job.
+//     exited and both pipes reached EOF: that is the Slot-release rule. A child
+//     that closes its pipes but keeps running therefore keeps its Slot. The
+//     drain is bounded by cmd.WaitDelay (DefaultWaitDelay, 2s): when a leaked
+//     pipe holder (a ControlMaster, say) keeps a pipe open past that, os/exec
+//     closes it, the Slot is freed and a "[label] warning: ..." Message about
+//     the abandoned pipe goes to stderr. Whether a pipe was abandoned is
+//     judged by lineWriter.ReadFrom seeing EOF, not by the exit status, so the
+//     warning also appears when ssh failed. The Target's result is still the
+//     child's own exit status.
 //   - stdout and stderr are separate streams, so their relative order within
 //     one Target is not guaranteed. Output lines of different Targets arrive
 //     in no particular order. Line order within one stream is preserved.
 //   - A final line without a newline is completed. Lines are never truncated.
-//   - Death by signal is a Target failure with ExitCode -1 (as os/exec reports
-//     it); #15 turns that into 128+signal.
+//   - Death by signal is a Target failure with ExitCode 128+signal (see
+//     childExitCode in status.go).
 //   - A spawn failure is a Target failure: a Message "failed to start <prog>:
 //     <err>" on stderr, TargetResult.Err set, ExitCode -1.
 //   - Result.PeakRunning is the most Slots ever in use at once. Tests assert
@@ -58,6 +65,7 @@ import (
 	"os/exec"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/tspotts/sshp/internal/hosts"
 	"github.com/tspotts/sshp/internal/output"
@@ -88,7 +96,15 @@ type Options struct {
 	Stdout, Stderr io.Writer
 	// Env is the environment of the children; nil inherits sshp's.
 	Env []string
+	// WaitDelay bounds how long the output of an exited child may take to
+	// drain before the pipe is abandoned; zero means DefaultWaitDelay. Only
+	// tests set it.
+	WaitDelay time.Duration
 }
+
+// DefaultWaitDelay is cmd.WaitDelay for every child: the time a Slot waits,
+// after ssh exited, for its output to reach end of file.
+const DefaultWaitDelay = 2 * time.Second
 
 // Argv returns the arguments for ssh to run Options.Command on dest:
 // [-o...] [-q] [-i] [-l] [-p] dest command...
@@ -117,8 +133,8 @@ func Argv(o Options, dest string) []string {
 type TargetResult struct {
 	Started  bool
 	Attempts int
-	// ExitCode is the child's exit status, or -1 if it died from a signal or
-	// never started.
+	// ExitCode is the child's exit status, 128+signal if it died from a
+	// signal, or -1 if it never started.
 	ExitCode int
 	// Err is set when the child could not be started.
 	Err error
@@ -236,22 +252,32 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 	stdout := &lineWriter{label: a.Target.Label, stream: output.Stdout, events: events}
 	stderr := &lineWriter{label: a.Target.Label, stream: output.Stderr, events: events}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.WaitDelay = s.waitDelay()
 
 	if err := cmd.Start(); err != nil {
 		events <- output.Message(a.Target.Label, fmt.Sprintf("failed to start %s: %v", s.opts.Program, err))
 		return attemptResult{exitCode: -1, err: err}
 	}
 	err := cmd.Wait()
-	stdout.flush()
-	stderr.flush()
-
-	var exitErr *exec.ExitError
-	switch {
-	case err == nil:
-		return attemptResult{}
-	case errors.As(err, &exitErr):
-		return attemptResult{exitCode: exitErr.ExitCode()}
-	default:
-		return attemptResult{exitCode: -1, err: err}
+	stdout.close()
+	stderr.close()
+	if !stdout.drained() || !stderr.drained() {
+		events <- output.Message(a.Target.Label, abandonedMessage(s.waitDelay()))
 	}
+	return waitOutcome(cmd, err)
+}
+
+// abandonedMessage is the stderr warning for a drain that gave up: ssh has
+// exited but a process it left behind (typically a ControlMaster) still holds
+// its output pipe.
+func abandonedMessage(delay time.Duration) string {
+	return fmt.Sprintf("warning: ssh exited but something still holds its output open; abandoned the pipe after %v, later output is lost", delay)
+}
+
+// waitDelay is how long a Slot waits for output to drain after ssh exits.
+func (s *Supervisor) waitDelay() time.Duration {
+	if s.opts.WaitDelay > 0 {
+		return s.opts.WaitDelay
+	}
+	return DefaultWaitDelay
 }
