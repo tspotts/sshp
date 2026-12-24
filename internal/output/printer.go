@@ -248,11 +248,7 @@ func (p *Printer) Run(events <-chan Event) error {
 		}
 	}
 	if p.join != nil && p.err == nil {
-		summary := p.join.summary(p.opts.Stdout)
-		if p.interrupted {
-			summary = p.join.interruptedSummary(p.opts.Stdout)
-		}
-		_, err := io.WriteString(p.stdout, summary)
+		_, err := io.WriteString(p.stdout, p.join.render(p.opts.Stdout, p.interrupted))
 		p.fail(err)
 	}
 	if p.skipped != nil && p.err == nil {

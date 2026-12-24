@@ -17,6 +17,11 @@ import "io"
 //     Target's. Redirecting either stream alone still gives a readable group
 //     listing. On a terminal this means a Target that writes to both streams
 //     gets a header on each, where upstream (one merged stream) printed one.
+//   - When the streams are merged (a terminal, 2>&1) the order of lines across
+//     them matters too, so a line also gets a header when the last child
+//     output on either stream was another Target's: A on stdout, B on stderr,
+//     then A on stdout again must not leave A's second line under B's header.
+//     A stream redirected alone may then repeat a header, never lose one.
 //   - Only child output (KindLine) starts or ends a group. Diagnostics, -e
 //     and -d lines name their Target themselves and leave the current
 //     Target alone; the lines they are printed between keep their header.
@@ -38,6 +43,10 @@ type groupState struct {
 	// Label apart.
 	last   [2]groupKey
 	headed [2]bool
+	// latest is the Target whose child output came last on either stream,
+	// valid once any has come.
+	latest groupKey
+	any    bool
 }
 
 // groupLine renders one line of child output in group mode.
@@ -48,10 +57,12 @@ func (p *Printer) groupLine(e Event) error {
 	}
 	line := paint.Paint(color, e.Text+"\n")
 	key := groupKey{e.Target, e.Label}
-	if !p.opts.Anonymous && (!p.group.headed[e.Stream] || p.group.last[e.Stream] != key) {
-		p.group.last[e.Stream], p.group.headed[e.Stream] = key, true
+	g := &p.group
+	if !p.opts.Anonymous && (!g.headed[e.Stream] || g.last[e.Stream] != key || (g.any && g.latest != key)) {
+		g.last[e.Stream], g.headed[e.Stream] = key, true
 		line = paint.Header(e.Label) + "\n" + line
 	}
+	g.latest, g.any = key, true
 	_, err := io.WriteString(w, line)
 	return err
 }

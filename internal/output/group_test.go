@@ -70,6 +70,25 @@ func TestGroupModeStreamsKeepTheirOwnHeaders(t *testing.T) {
 	}
 }
 
+func TestGroupModeMergedStreamsHeadATargetThatFollowsAnotherOnEitherStream(t *testing.T) {
+	// With 2>&1 (or on a terminal) the streams are one listing in the order
+	// the lines were produced: A on stdout, B on stderr, A on stdout again
+	// would put A's second line under B's header. So A is headed again, and
+	// stdout, redirected alone, may repeat a header but never lacks one.
+	stdout, stderr := run(t, output.Options{Group: true},
+		output.Line("A", output.Stdout, "a1"),
+		output.Line("B", output.Stderr, "b1"),
+		output.Line("A", output.Stdout, "a2"),
+		output.Line("A", output.Stdout, "a3"),
+	)
+	if want := "[A]\na1\n[A]\na2\na3\n"; stdout != want {
+		t.Errorf("stdout %q, want %q", stdout, want)
+	}
+	if want := "[B]\nb1\n"; stderr != want {
+		t.Errorf("stderr %q, want %q", stderr, want)
+	}
+}
+
 func TestGroupModeOtherEventsDoNotChangeTheProducer(t *testing.T) {
 	// Messages and -e lines carry their own Label; they are not output of
 	// the Target and neither start nor end a group.

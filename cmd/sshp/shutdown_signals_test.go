@@ -14,6 +14,9 @@ import (
 // is in test/e2e.)
 
 func TestSignalFirstShutdownSignalInterruptsAndLaterOnesForce(t *testing.T) {
+	// sshp leaves a signal ignored that it inherited ignored (nohup, a
+	// background job); the test sends all three and so needs them handled.
+	testutil.UnignoreSignals(t, syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM)
 	interrupted := make(chan os.Signal, 4)
 	forced := make(chan struct{}, 4)
 	stop := handleShutdownSignals(func(s os.Signal) { interrupted <- s }, func() { forced <- struct{}{} })
@@ -58,6 +61,7 @@ func TestSignalFirstShutdownSignalInterruptsAndLaterOnesForce(t *testing.T) {
 }
 
 func TestSignalShutdownSignalsAreSIGINTSIGTERMAndSIGHUP(t *testing.T) {
+	testutil.UnignoreSignals(t, syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM) // see the test above
 	want := map[os.Signal]bool{syscall.SIGINT: true, syscall.SIGTERM: true, syscall.SIGHUP: true}
 	for _, s := range shutdownSignals() {
 		delete(want, s)

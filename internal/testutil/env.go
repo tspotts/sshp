@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -18,17 +19,27 @@ const modulePath = "github.com/tspotts/sshp"
 // BuildFakeSSH builds the fakessh binary into dir and returns its path. Call
 // it once from TestMain.
 func BuildFakeSSH(dir string) (string, error) {
-	return goBuild(modulePath+"/internal/testutil/fakessh/cmd/fakessh", filepath.Join(dir, "fakessh"))
+	return goBuild(modulePath+"/internal/testutil/fakessh/cmd/fakessh", filepath.Join(dir, "fakessh"), false)
 }
 
 // BuildSSHP builds the real sshp binary into dir and returns its path. Call
 // it once from TestMain.
+//
+// When the tests themselves run under -race, sshp is built with it as well:
+// the end-to-end tests are where its signal handling and goroutines run
+// against real processes, and a race there must fail the test (the race
+// runtime exits 66). Environ turns off the race runtime's one-second sleep
+// at exit, which would otherwise count against every bounded-exit assertion.
 func BuildSSHP(dir string) (string, error) {
-	return goBuild(modulePath+"/cmd/sshp", filepath.Join(dir, "sshp"))
+	return goBuild(modulePath+"/cmd/sshp", filepath.Join(dir, "sshp"), raceEnabled)
 }
 
-func goBuild(pkg, out string) (string, error) {
-	cmd := exec.Command("go", "build", "-o", out, pkg)
+func goBuild(pkg, out string, race bool) (string, error) {
+	args := []string{"build", "-o", out}
+	if race {
+		args = append(args, "-race")
+	}
+	cmd := exec.Command("go", append(args, pkg)...)
 	if b, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build %s: %w\n%s", pkg, err, b)
 	}
@@ -68,10 +79,15 @@ func NewEnv(t testing.TB, fakesshBin string, sc fakessh.Scenario) *Env {
 // Environ is the environment a child (sshp or the supervisor's ssh) needs to
 // reach this Env's fake: the current environment plus FAKESSH_*.
 func (e *Env) Environ() []string {
-	return append(os.Environ(),
+	env := append(os.Environ(),
 		fakessh.EnvScenario+"="+filepath.Join(e.dir, "scenario.json"),
 		fakessh.EnvState+"="+e.State.Dir,
 	)
+	if raceEnabled {
+		// Later entries win for a child, so keep any options already set.
+		env = append(env, "GORACE="+strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
+	}
+	return env
 }
 
 // WaitStarted blocks until every target's gate has been reached.

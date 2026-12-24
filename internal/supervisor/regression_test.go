@@ -178,3 +178,90 @@ func TestTimeoutAndShutdownReadyTogetherIsAShutdownNotATimeout(t *testing.T) {
 		t.Errorf("stderr %q mentions a timeout", h.stderr.String())
 	}
 }
+
+func TestPipeFailureIsRecordedBeforeItsDiagnosticIsPublished(t *testing.T) {
+	// A printer that is slow to take the diagnostic must not leave the queue
+	// open: another Slot would start Targets after the Run had already failed.
+	h := newHarness(t, fakessh.Scenario{}, 2, "a", "b")
+	s, err := supervisor.New(h.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.PipesFailedRecordsFirst(errors.New("too many open files")) {
+		t.Error("the failure was not recorded while the diagnostic was still being published")
+	}
+}
+
+func TestShutdownAfterEverySlotFinishedIsNotAnInterruption(t *testing.T) {
+	// The last output line is parked in a stalled stdout. Every Slot has
+	// finished and the printer has its Events, so a signal now cuts nothing
+	// short and the printer is not told of one: its summary says everything
+	// finished, and the exit code must agree with it, not say 4.
+	w := newStalledWriter(nil)
+	h := joinHarness(t, fakessh.Scenario{"a": {{fakessh.Stdout("x")}}}, 1, "a")
+	h.opts.Output.ExitCodes = true
+	var sink lockedBuffer
+	h.opts.Stdout = &gatedWriter{stall: w, sink: &sink}
+	t.Cleanup(w.release)
+	s, wait := h.startSup(t)
+	select {
+	case <-w.entered:
+	case <-time.After(testutil.DefaultDeadline):
+		t.Fatal("the printer never wrote")
+	}
+	testutil.WaitFor(t, testutil.DefaultDeadline, s.NoticesClosed, "Run to finish its Slots")
+	s.Interrupt(syscall.SIGINT)
+	w.release()
+	res, err := wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Interrupted || supervisor.ExitCode(res, err) != supervisor.ExitOK {
+		t.Errorf("result %+v exit %d, want not interrupted and exit 0", res, supervisor.ExitCode(res, err))
+	}
+	if got := sink.String(); !strings.Contains(got, "finished with 1 unique result") || strings.Contains(got, "interrupted") {
+		t.Errorf("stdout %q, want the normal summary", got)
+	}
+}
+
+func TestForcedAbandonOfAStalledPrinterAfterEverySlotFinishedIsAnInterruption(t *testing.T) {
+	// The Slots are done, so the first signal alone is not an interruption
+	// (previous test), but a second one forces and Run abandons a printer that
+	// never unblocks: output is lost, and exit 0 would claim otherwise.
+	w := newStalledWriter(nil)
+	h := joinHarness(t, fakessh.Scenario{"a": {{fakessh.Stdout("x")}}}, 1, "a")
+	h.opts.Output.ExitCodes = true
+	h.opts.Stdout = w
+	clk := clock.NewFake(epoch)
+	h.opts.Clock = clk
+	t.Cleanup(w.release)
+	s, wait := h.startSup(t)
+	select {
+	case <-w.entered:
+	case <-time.After(testutil.DefaultDeadline):
+		t.Fatal("the printer never wrote")
+	}
+	testutil.WaitFor(t, testutil.DefaultDeadline, s.NoticesClosed, "Run to finish its Slots")
+	s.Interrupt(syscall.SIGINT)
+	s.Force()
+	type outcome struct {
+		res supervisor.Result
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() { res, err := wait(); done <- outcome{res, err} }()
+	deadline := time.After(testutil.DefaultDeadline)
+	for {
+		select {
+		case o := <-done:
+			if o.err != nil || !o.res.Interrupted || supervisor.ExitCode(o.res, o.err) != supervisor.ExitInterrupted {
+				t.Errorf("result %+v error %v exit %d, want interrupted and exit 4", o.res, o.err, supervisor.ExitCode(o.res, o.err))
+			}
+			return
+		case <-deadline:
+			t.Fatal("Run did not return")
+		case <-time.After(5 * time.Millisecond):
+			clk.Advance(supervisor.ForceDrain)
+		}
+	}
+}

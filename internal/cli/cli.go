@@ -302,6 +302,12 @@ func parseDuration(name, value string) (time.Duration, error) {
 	return d, nil
 }
 
+// isTrue reports whether the parser would read value as a true boolean.
+func isTrue(value string) bool {
+	b, err := strconv.ParseBool(value)
+	return err == nil && b
+}
+
 // helpRequested reports whether -h or --help appears among the leading
 // options of args, using the same rules as parsing: scanning ends at "--" or
 // the first non-option word, and the word after an option that takes a value
@@ -316,8 +322,10 @@ func helpRequested(fs *pflag.FlagSet, args []string) bool {
 		case strings.HasPrefix(arg, "--"):
 			name, _, hasValue := strings.Cut(arg[2:], "=")
 			if name == "help" {
-				// --help=<value> is the parser's to judge (see Parse).
-				if !hasValue {
+				// With a value, help is requested only if the value is one
+				// the parser reads as true. False and invalid values are the
+				// parser's to judge (see Parse).
+				if !hasValue || isTrue(arg[len("--help="):]) {
 					return true
 				}
 				continue
@@ -329,8 +337,11 @@ func helpRequested(fs *pflag.FlagSet, args []string) bool {
 			shorts := arg[1:]
 			for j := 0; j < len(shorts); j++ {
 				if shorts[j] == 'h' {
-					// -h=<value> is the parser's to judge (see Parse).
-					if strings.HasPrefix(shorts[j+1:], "=") {
+					// -h=<value>, as for --help=<value> above.
+					if rest, ok := strings.CutPrefix(shorts[j+1:], "="); ok {
+						if isTrue(rest) {
+							return true
+						}
 						break
 					}
 					return true

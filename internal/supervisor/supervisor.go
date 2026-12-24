@@ -302,7 +302,7 @@ type Supervisor struct {
 	forceOnce sync.Once
 	shutdown  sync.Once    // begin (shutdown.go) acts once
 	children  atomic.Int64 // ssh children started and not yet reaped (one that only drains its pipes is not counted)
-	// interrupted is set when a shutdown has begun.
+	// interrupted is set when a shutdown begins while Targets may still be running (see begin).
 	interrupted atomic.Bool
 
 	track  tracker                           // progress, for Status (progress.go)
@@ -487,7 +487,7 @@ func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.E
 	began := s.clock.Now()
 	id := s.track.start(t.Label, began)
 	r := s.runAttempt(a, events)
-	ran, ranNumber := r, a.Number // the last Attempt that started a child, for the exit report
+	ran := r // the last Attempt that started a child: its pid and status are the exit report's
 	for a.Number <= s.opts.Retries && retryable(r) && !s.stopping() {
 		s.put(events, output.Message(t.Label, retryNotice(a.Number, s.opts.Retries, r)).ForTarget(index))
 		if !s.waitRetry(backoff(s.opts.RetryDelay, a.Number, s.rand)) {
@@ -498,7 +498,7 @@ func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.E
 		s.put(events, output.AttemptStart(index, t.Label, a.Number))
 		r = s.runAttempt(a, events)
 		if r.pid != 0 {
-			ran, ranNumber = r, a.Number
+			ran = r
 		}
 	}
 	if ran.pid != 0 && ran.err == nil {
@@ -506,7 +506,7 @@ func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.E
 		// Elapsed spans the Target's whole life, so with retries it
 		// includes the delays between Attempts. It is measured on the injected
 		// clock.
-		s.put(events, output.Exit(t.Label, ran.pid, ran.exitCode, s.clock.Now().Sub(began), ranNumber).ForTarget(a.Index))
+		s.put(events, output.Exit(t.Label, ran.pid, ran.exitCode, s.clock.Now().Sub(began), a.Number).ForTarget(a.Index))
 	}
 	if r.fatal != nil {
 		s.fail(r.fatal)
@@ -677,6 +677,10 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 // with exit 3 and main prints the error, but a Target that is listed in the
 // output must also say why it has none, in every Output mode.
 func (s *Supervisor) pipesFailed(a Attempt, events chan<- output.Event, err error) attemptResult {
+	// Record the failure, and close the queue, before publishing: a blocked
+	// printer must not leave a window in which another Slot starts a Target
+	// after the Run has already failed.
+	s.fail(err)
 	s.put(events, output.Message(a.Target.Label, fmt.Sprintf("failed to start %s: creating pipes: %v", s.opts.Program, err)).ForTarget(a.Index))
 	return attemptResult{exitCode: -1, err: err, fatal: err}
 }

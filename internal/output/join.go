@@ -225,6 +225,16 @@ func (s *joinState) counts() (unstarted, inFlight, finished int) {
 	return len(s.in(Unstarted)), len(s.in(InFlight)), len(s.in(Finished))
 }
 
+// render is the rendering at the end of the Run: interruptedSummary if the
+// Run was interrupted, else summary. It builds only the one it returns: the
+// groups hold up to a mebibyte of output per Target.
+func (s *joinState) render(paint Painter, interrupted bool) string {
+	if interrupted {
+		return s.interruptedSummary(paint)
+	}
+	return s.summary(paint)
+}
+
 // summary is the rendering at the end of the Run: the Targets that finished.
 // Skipped ones (never started) are left out, since they have no output, not
 // even none; (K/N) still counts against all of them.

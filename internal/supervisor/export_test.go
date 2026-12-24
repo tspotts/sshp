@@ -3,6 +3,9 @@ package supervisor
 import (
 	"os"
 	"time"
+
+	"github.com/tspotts/sshp/internal/output"
+	"github.com/tspotts/sshp/internal/testutil"
 )
 
 // Test access to retry internals that have no public surface yet.
@@ -58,3 +61,24 @@ func (s *Supervisor) SetAfterDeadline(f func()) { s.afterDeadline = f }
 
 // Children is the number of ssh children started and not yet reaped.
 func (s *Supervisor) Children() int64 { return s.children.Load() }
+
+// NoticesClosed reports whether Run has finished waiting for shutdown
+// notices, which it does once every Slot has finished.
+func (s *Supervisor) NoticesClosed() bool {
+	s.noticeMu.Lock()
+	defer s.noticeMu.Unlock()
+	return s.noticesClosed
+}
+
+// PipesFailedRecordsFirst runs pipesFailed against an Event channel nobody
+// reads, so that publishing its diagnostic blocks, and reports whether the
+// Run's failure had been recorded (which also closes the queue) by then.
+func (s *Supervisor) PipesFailedRecordsFirst(err error) bool {
+	events := make(chan output.Event) // unbuffered and unread: the send blocks until Force
+	done := make(chan struct{})
+	go func() { defer close(done); s.pipesFailed(Attempt{}, events, err) }()
+	recorded := testutil.PollUntil(2*time.Second, func() bool { return s.fatalErr() != nil })
+	s.Force() // unblocks the send
+	<-done
+	return recorded
+}

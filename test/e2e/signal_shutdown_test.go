@@ -32,6 +32,9 @@ type live struct {
 func startLive(t *testing.T, env *testutil.Env, stdout io.Writer, args ...string) *live {
 	t.Helper()
 	l := &live{done: make(chan error, 1)}
+	// sshp keeps a signal ignored that it inherited ignored (nohup, a
+	// background job), so start it from a process that handles them.
+	testutil.UnignoreSignals(t, syscall.SIGHUP, syscall.SIGINT)
 	l.cmd = exec.Command(sshpBin, args...)
 	l.cmd.Env = env.Environ()
 	l.cmd.Stdout, l.cmd.Stderr = &l.stdout, &l.stderr

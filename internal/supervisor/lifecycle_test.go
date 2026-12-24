@@ -227,7 +227,8 @@ func TestPipeCreationFailureStaysExit3WhenStderrIsClosedToo(t *testing.T) {
 
 func TestExitLineIsReportedWhenTheLastRetryFailsToStart(t *testing.T) {
 	// Attempt 1 runs ssh, which exits 255 and removes itself, so the retry's
-	// start fails. The Target did run a child, so its exit is reported.
+	// start fails. The Target did run a child, so its exit is reported, with
+	// the number of Attempts the Target made (2), not of the one that ran.
 	script := filepath.Join(t.TempDir(), "ssh")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nrm -- \"$0\"\nexit 255\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -239,7 +240,7 @@ func TestExitLineIsReportedWhenTheLastRetryFailsToStart(t *testing.T) {
 	if _, err := h.run(t); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.stdout.String(); !strings.Contains(got, "exited: 255") {
-		t.Errorf("stdout %q, want an exit line for the ssh that ran (exit 255)", got)
+	if got := h.stdout.String(); !strings.Contains(got, "exited: 255") || !strings.Contains(got, "2 attempts") {
+		t.Errorf("stdout %q, want an exit line for the ssh that ran (exit 255) that counts both Attempts", got)
 	}
 }

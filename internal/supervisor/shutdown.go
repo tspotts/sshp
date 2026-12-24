@@ -152,7 +152,14 @@ func (s *Supervisor) begin(notice func(running int) string) {
 		// to a Run that finished first. The wait is registered before halt so
 		// that no Slot can finish, and Run proceed, without it.
 		pending := s.noticePending()
-		s.interrupted.Store(true)
+		// Once Run has stopped waiting for notices every Slot has finished,
+		// so there is nothing left to cut short: a signal now still stops
+		// the printer's wait (halt), but the Run is not Interrupted. The
+		// printer is not told either (the channel is closing), so marking it
+		// would give exit 4 beside a summary that says everything finished.
+		if pending {
+			s.interrupted.Store(true)
+		}
 		s.closeQueue()
 		s.halt()
 		delivered := func() {
@@ -274,8 +281,12 @@ func (s *Supervisor) awaitPrinter(printed <-chan error) error {
 	case err := <-printed:
 		return err
 	case <-t.C():
-		// Abandoned. A write error the printer had already met still counts:
-		// it happened, and it is what the exit status (3, not 4) is for.
+		// Abandoned. Whatever it had not yet written is lost, so the Run was
+		// cut short even if no signal began before the last Slot finished
+		// (see begin).
+		s.interrupted.Store(true)
+		// A write error the printer had already met still counts: it
+		// happened, and it is what the exit status (3, not 4) is for.
 		s.printMu.Lock()
 		defer s.printMu.Unlock()
 		return s.printErr

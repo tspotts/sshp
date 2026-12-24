@@ -189,6 +189,9 @@ func TestHelpWithATrueValueIsAHelpRequest(t *testing.T) {
 	for _, args := range [][]string{
 		{"--help=true"}, {"--help=1"}, {"--help=TRUE"}, {"--help=t"},
 		{"-h=true"}, {"-h=1"}, {"--help=1", "cmd"}, {"-ah=1", "cmd"},
+		// An invalid option before it must not turn a request for help into
+		// a usage error.
+		{"--bogus", "--help=true"}, {"-Z", "-h=1"}, {"--bogus", "-ah=1"}, {"-m", "x", "--help=TRUE"},
 	} {
 		if _, err := parse(t, "h\n", args...); !errors.Is(err, ErrHelp) {
 			t.Errorf("Parse(%q) error = %v, want ErrHelp", args, err)
