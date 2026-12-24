@@ -38,7 +38,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # macOS is off until the first release: its runners are scarce and jobs
+        # time out or get cancelled. Re-enable with: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -46,6 +48,10 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
       - name: go test
         run: go test -race ./...
+      # The darwin-only files (SIGINFO) are not compiled by the ubuntu test
+      # above, so keep compiling them while macOS tests are off.
+      - name: cross-compile for darwin
+        run: GOOS=darwin GOARCH=arm64 go build ./... && GOOS=darwin GOARCH=amd64 go build ./...
 
   # Repeats the concurrency and signal tests to surface flakes. Tests are
   # selected by naming convention (TestConcurrency*, TestSignal*). A -run
@@ -57,7 +63,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # macOS is off until the first release: its runners are scarce and jobs
+        # time out or get cancelled. Re-enable with: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
