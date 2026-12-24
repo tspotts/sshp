@@ -33,8 +33,12 @@ import (
 //
 // Neither signal ever waits for the printer. A stalled stdout fills the
 // 256-Event buffer and blocks everything that sends into it, so Interrupt
-// hands its notice over in a goroutine; otherwise main's signal goroutine
-// would block in the first signal and never read the second.
+// never blocks on it: it tries a non-blocking send first (the notice is then
+// queued in order, ahead of anything Run sends afterwards, and cannot be lost
+// to a Run that ends at once) and only when that cannot be done right now,
+// because the buffer is full, hands the notice to a goroutine. Otherwise
+// main's signal goroutine would block in the first signal and never read the
+// second.
 //
 // Unspecified choices made here:
 //
@@ -119,12 +123,13 @@ func (s *Supervisor) Force() {
 // Event: it is given the number of children running and returns the text of
 // the notice, which may be empty (then nothing is sent).
 //
-// begin never waits for the printer. The notice is handed over by its own
-// goroutine, because when the printer is stalled the Event buffer is full and
-// the send blocks, and begin runs on main's signal goroutine (which must go
-// on to read a second signal) and, for SIGPIPE, on the printer's own. It
-// also does not hold shutdown while sending, so a second caller (the
-// printer's write error) is never made to wait for a blocked first one.
+// begin never waits for the printer. The notice is sent without blocking when
+// that is possible (sendNow); when the printer is stalled the Event buffer is
+// full and a send would block, so then its own goroutine makes it. begin runs
+// on main's signal goroutine (which must go on to read a second signal) and,
+// for SIGPIPE, on the printer's own. It also does not hold shutdown while
+// sending, so a second caller (the printer's write error) is never made to
+// wait for a blocked first one.
 func (s *Supervisor) begin(notice func(running int) string) {
 	s.shutdown.Do(func() {
 		running := int(s.children.Load())
@@ -133,7 +138,10 @@ func (s *Supervisor) begin(notice func(running int) string) {
 		s.halt()
 		if notice != nil {
 			if text := notice(running); text != "" {
-				go s.send(output.Interrupted(text))
+				e := output.Interrupted(text)
+				if !s.sendNow(e) {
+					go s.send(e)
+				}
 			}
 		}
 	})
@@ -147,6 +155,30 @@ func (s *Supervisor) stopping() bool {
 	default:
 		return false
 	}
+}
+
+// sendNow is send without ever waiting: it reports false, and does nothing,
+// when the Event cannot be handed over right now (another sender holds the
+// lock, which may be one blocked on a full buffer, or the buffer is full).
+// Before Run starts it keeps the Event for the printer, and after Run it
+// drops it, like send, and reports true.
+func (s *Supervisor) sendNow(e output.Event) bool {
+	if !s.emit.TryLock() {
+		return false
+	}
+	defer s.emit.Unlock()
+	switch {
+	case s.events != nil:
+		select {
+		case s.events <- e:
+			return true
+		default:
+			return false
+		}
+	case !s.ran:
+		s.early = append(s.early, e)
+	}
+	return true
 }
 
 // send hands an Event to the printer, or keeps it for when Run starts the
