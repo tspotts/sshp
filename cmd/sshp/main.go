@@ -105,6 +105,9 @@ func execute(cfg *cli.Config, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "sshp: %v\n", err)
 		return supervisor.ExitCode(supervisor.Result{}, err)
 	}
+	// SIGUSR1 (and SIGINFO on macOS) print a status report to stderr and let
+	// the Run carry on.
+	defer handleStatusSignals(sup.Status)()
 	res, err := sup.Run()
 	if err != nil {
 		fmt.Fprintf(stderr, "sshp: %v\n", err)
