@@ -57,6 +57,17 @@ import (
 //   - A Target whose last Attempt failed and was waiting to retry when the
 //     signal came has had its retries cancelled, but is not Interrupted: its
 //     Attempt really failed, so it stays a failure (exit 4 still wins).
+//   - Known race (ADR 0002): a terminal Ctrl-C reaches every ssh and sshp
+//     at the same moment. ssh answers it by exiting 255, and if that child is
+//     reaped before sshp's own signal handling has called Interrupt, shutdown
+//     has not begun yet, so that Attempt is a plain failure, not Interrupted.
+//     What still holds: no retry is started after Interrupt (the retry loop and
+//     waitRetry both look at stop, so a delay in progress is cancelled and a
+//     started Attempt is terminated at once), and the Run exits 4 whatever
+//     the Target counts as. What can differ is that the Target is shown as
+//     failed rather than interrupted, and that a "retrying" notice may print
+//     just before the shutdown notice. Closing that window would need a
+//     guess about why ssh exited, so it is left alone.
 //   - An Interrupted Target sends no Done Event, so join mode lists it as
 //     "interrupted while running" and drops its partial output.
 //   - Interrupt after the first one, and Interrupt after Run has returned,
