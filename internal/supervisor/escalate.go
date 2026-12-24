@@ -28,8 +28,8 @@ type signaler interface {
 // is os.ErrProcessDone, which means the goal is already met.
 //
 // This is the single implementation of the escalation. A timeout (runAttempt)
-// uses it with force == nil; shutdown (#20) calls it for every in-flight
-// child with a force channel that the second signal closes, so SIGKILL for
+// uses it with the Supervisor's force channel too; shutdown calls it for every
+// in-flight child with that channel, which the second signal closes, so SIGKILL for
 // all of them is one close.
 func escalate(clk clock.Clock, p signaler, done <-chan struct{}, force <-chan struct{}) {
 	_ = p.Signal(syscall.SIGTERM)

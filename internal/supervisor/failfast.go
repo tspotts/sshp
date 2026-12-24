@@ -8,7 +8,7 @@ import "github.com/tspotts/sshp/internal/output"
 // no new Target is handed to a worker, every Target already running or
 // between retries carries on to its end, and the Run exits 1 because of the
 // failure that closed the queue. Fail-fast never calls halt: halt cancels
-// retry delays and belongs to shutdown (#20), which also closes the queue.
+// retry delays and belongs to shutdown (shutdown.go), which also closes the queue.
 //
 // Unspecified choices made here:
 //
@@ -24,7 +24,7 @@ import "github.com/tspotts/sshp/internal/output"
 //     not change the exit status.
 //   - The Skipped listing is one output.Skipped Event, sent at the end of the
 //     Run for whichever Targets never started, whatever closed the queue, so
-//     shutdown (#20) gets the same listing for free by closing the queue with
+//     shutdown gets the same listing for free by closing the queue with
 //     closeQueue. It is not sent when every Target started.
 //     See output.Skipped for what it looks like.
 

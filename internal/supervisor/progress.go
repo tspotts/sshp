@@ -40,14 +40,16 @@ import (
 
 // tracker is the Run's progress, as the status report needs it. New sets total.
 type tracker struct {
-	mu         sync.Mutex
-	total      int
-	started    int // Targets that have taken a Slot, ever
-	ok, failed int
-	next       int          // id of the next Target to start
-	taken      int          // Targets handed to a worker, which is the next input index
-	closed     bool         // the queue is closed: no Target will be handed out
-	running    []runningRow // in start order
+	mu          sync.Mutex
+	total       int
+	started     int // Targets that have taken a Slot, ever
+	ok, failed  int
+	interrupted int          // Targets that a shutdown terminated
+	dropped     int          // Targets taken, then not started because a shutdown began
+	next        int          // id of the next Target to start
+	taken       int          // Targets handed to a worker, which is the next input index
+	closed      bool         // the queue is closed: no Target will be handed out
+	running     []runningRow // in start order
 }
 
 type runningRow struct {
@@ -90,8 +92,18 @@ func (tr *tracker) start(label string, now time.Time) int {
 	return id
 }
 
-// finish records that a Target has ended, and how.
-func (tr *tracker) finish(id int, failed bool) {
+// drop records that a Target a worker had taken was not started after all,
+// because a shutdown began in between. It counts as skipped, like the ones
+// nobody took.
+func (tr *tracker) drop() {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	tr.dropped++
+}
+
+// finish records that a Target has ended, and how: failed, interrupted by a
+// shutdown, or neither.
+func (tr *tracker) finish(id int, failed, interrupted bool) {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	for i, r := range tr.running {
@@ -100,9 +112,12 @@ func (tr *tracker) finish(id int, failed bool) {
 			break
 		}
 	}
-	if failed {
+	switch {
+	case interrupted:
+		tr.interrupted++
+	case failed:
 		tr.failed++
-	} else {
+	default:
 		tr.ok++
 	}
 }
@@ -111,10 +126,10 @@ func (tr *tracker) snapshot(clk clock.Clock) output.StatusReport {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	now := clk.Now()
-	r := output.StatusReport{Pending: tr.total - tr.started, OK: tr.ok, Failed: tr.failed}
+	r := output.StatusReport{Pending: tr.total - tr.started, OK: tr.ok, Failed: tr.failed, Interrupted: tr.interrupted}
 	if tr.closed {
 		// Targets nobody took will never start: they are Skipped, not pending.
-		r.Skipped = tr.total - tr.taken
+		r.Skipped = tr.total - tr.taken + tr.dropped
 		r.Pending -= r.Skipped
 	}
 	for _, row := range tr.running {

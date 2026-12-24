@@ -12,5 +12,5 @@ func Retryable(exitCode, pid int, spawnErr error, timedOut bool) bool {
 	return retryable(attemptResult{exitCode: exitCode, pid: pid, err: spawnErr, timedOut: timedOut})
 }
 
-// Halt is halt: what shutdown (#20) will call to cancel retry delays.
+// Halt is halt: what shutdown calls to cancel retry delays.
 func (s *Supervisor) Halt() { s.halt() }

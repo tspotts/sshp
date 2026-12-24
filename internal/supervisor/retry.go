@@ -37,8 +37,8 @@ import (
 //     timeout timer lives in runAttempt and is created afresh for each
 //     Attempt. They are inside the Target's elapsed time (-e, status).
 //   - A delay can be cancelled: waitRetry selects on the clock's timer and on
-//     the Supervisor's stop channel, which halt closes. Shutdown (#20) calls
-//     halt; the Target then ends with the result of the Attempt that failed
+//     the Supervisor's stop channel, which halt closes. Shutdown (shutdown.go)
+//     calls halt; the Target then ends with the result of the Attempt that failed
 //     and no further Attempt starts.
 
 // maxRetryDelay stands in for "no cap" without overflowing time.Duration.
@@ -60,7 +60,7 @@ func backoff(base time.Duration, n int, r Rand) time.Duration {
 // retryable reports whether an Attempt that ended as r may be retried.
 func retryable(r attemptResult) bool {
 	switch {
-	case r.timedOut:
+	case r.timedOut, r.interrupted:
 		return false
 	case r.pid == 0 && r.err != nil:
 		return true // it could not be started

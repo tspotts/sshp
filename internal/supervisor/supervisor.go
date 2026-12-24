@@ -22,9 +22,9 @@
 //     tests drive deadlines, the kill grace, retry delays and elapsed
 //     times (#21) without sleeping. The zero values mean the real ones.
 //   - escalate (escalate.go) is the one SIGTERM-then-SIGKILL implementation,
-//     shared by a timeout and by shutdown (#20).
-//   - The Supervisor value is the handle for Interrupt and Force (#20) and
-//     Status and Snapshot (progress.go, #21): it owns the shared state (queue,
+//     shared by a timeout and by shutdown.
+//   - The Supervisor value is the handle for Interrupt and Force (shutdown.go)
+//     and Status and Snapshot (progress.go, #21): it owns the shared state (queue,
 //     running children, progress).
 //   - Everything user-visible leaves as an output.Event, so new output (exit
 //     lines, retry notices, skipped lists) is a new Event kind and not a new
@@ -74,7 +74,7 @@
 //     jitter (retry.go) is its one use; nil means the package-level source.
 //   - Retries (--retries, --retry-delay) are described in retry.go: what is
 //     retried, the notice, the backoff and jitter formula, and the cancellable
-//     delay (halt) that shutdown (#20) calls.
+//     delay (halt) that shutdown calls.
 //   - A spawn failure is a Target failure: a Message "failed to start <prog>:
 //     <err>" on stderr, TargetResult.Err set, ExitCode -1.
 //   - Each Target that gets a child also sends an output.Debug "<pid> <dest>
@@ -86,7 +86,12 @@
 //   - Result.PeakRunning is the most Slots ever in use at once. Tests assert
 //     the -m cap with it in addition to the gates.
 //   - A printer write error is returned from Run (after the Run completes) and
-//     maps to exit 3; EPIPE special-casing (exit 4) belongs to #20.
+//     maps to exit 3, except EPIPE, which is an interrupt (exit 4). The printer
+//     goes on draining after its first write error, and Options.OnWriteError
+//     reports it at once so that main can turn EPIPE into Interrupt while
+//     children are still running.
+//   - Graceful shutdown (Interrupt, Force, the interrupted marking of Targets
+//     and exit 4) is described in shutdown.go.
 package supervisor
 
 import (
@@ -149,6 +154,12 @@ type Options struct {
 	// drain before the pipe is abandoned; zero means DefaultWaitDelay. Only
 	// tests set it.
 	WaitDelay time.Duration
+
+	// OnWriteError is called once, with the first error from writing the
+	// output, while the Run is still going (the Run itself carries on, with
+	// the output discarded, and returns the error at the end). main uses it
+	// to turn EPIPE on stdout into Interrupt.
+	OnWriteError func(error)
 
 	// Timeout is the limit for one Attempt, from its spawn to the end of the
 	// ssh process; 0 means none.
@@ -216,11 +227,15 @@ type TargetResult struct {
 	// TimedOut is set when the (last) Attempt hit Options.Timeout and was
 	// terminated. ExitCode is then whatever the terminated child reported.
 	TimedOut bool
+	// Interrupted is set when the (last) Attempt's child was terminated, or
+	// exited non-zero, after a shutdown had begun. Such a Target is not a
+	// failure and is not retried. See shutdown.go.
+	Interrupted bool
 }
 
 // Failed reports whether the Target counts as a failure.
 func (r TargetResult) Failed() bool {
-	return r.Started && (r.Err != nil || r.ExitCode != 0 || r.TimedOut)
+	return r.Started && !r.Interrupted && (r.Err != nil || r.ExitCode != 0 || r.TimedOut)
 }
 
 // Result summarises a Run. Targets is indexed like Options.Targets.
@@ -230,6 +245,9 @@ type Result struct {
 	Failed int
 	// PeakRunning is the largest number of Slots in use at one time.
 	PeakRunning int
+	// Interrupted is set when a shutdown began (Interrupt or Force) before
+	// Run returned. The exit status is then 4; see ExitCode.
+	Interrupted bool
 }
 
 // Supervisor runs one Run.
@@ -241,12 +259,21 @@ type Supervisor struct {
 
 	running, peak atomic.Int64
 
-	stop     chan struct{} // closed by halt: cancels retry delays
+	stop     chan struct{} // closed by halt: cancels retry delays, starts the shutdown of running children
 	stopOnce sync.Once
+
+	force     chan struct{} // closed by Force: SIGKILL at once (shutdown.go)
+	forceOnce sync.Once
+	shutdown  sync.Once    // begin (shutdown.go) acts once
+	children  atomic.Int64 // ssh children started and not yet finished
+	// interrupted is set when a shutdown has begun.
+	interrupted atomic.Bool
 
 	track  tracker           // progress, for Status (progress.go)
 	emit   sync.Mutex        // guards events
 	events chan output.Event // the printer's input while Run is in progress, else nil
+	ran    bool              // Run has started the printer (guarded by emit)
+	early  []output.Event    // Events sent before Run started (guarded by emit)
 }
 
 // New validates o and resolves its program with exec.LookPath.
@@ -258,7 +285,7 @@ func New(o Options) (*Supervisor, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrProgramNotFound, err)
 	}
-	s := &Supervisor{opts: o, program: path, clock: o.Clock, rand: o.Rand, stop: make(chan struct{})}
+	s := &Supervisor{opts: o, program: path, clock: o.Clock, rand: o.Rand, stop: make(chan struct{}), force: make(chan struct{})}
 	s.track.total = len(o.Targets)
 	if s.clock == nil {
 		s.clock = clock.Real{}
@@ -276,10 +303,16 @@ func New(o Options) (*Supervisor, error) {
 func (s *Supervisor) Run() (Result, error) {
 	events := make(chan output.Event, 256)
 	s.emit.Lock()
-	s.events = events
+	s.events, s.ran = events, true
+	for _, e := range s.early {
+		events <- e // a signal that came before the Run: at most a notice
+	}
+	s.early = nil
 	s.emit.Unlock()
 	printed := make(chan error, 1)
-	go func() { printed <- output.NewPrinter(s.opts.Stdout, s.opts.Stderr, s.opts.Output).Run(events) }()
+	printer := output.NewPrinter(s.opts.Stdout, s.opts.Stderr, s.opts.Output)
+	printer.OnWriteError = s.opts.OnWriteError
+	go func() { printed <- printer.Run(events) }()
 
 	results := make([]TargetResult, len(s.opts.Targets))
 	var wg sync.WaitGroup
@@ -292,6 +325,12 @@ func (s *Supervisor) Run() (Result, error) {
 				if !ok {
 					return
 				}
+				if s.stopping() {
+					// A shutdown began between take and here: this Target
+					// never starts, and is listed as Skipped.
+					s.track.drop()
+					return
+				}
 				t := s.opts.Targets[i]
 				// Start and Done bracket a Target's Events for join mode.
 				events <- output.Start(i, t.Label)
@@ -299,7 +338,10 @@ func (s *Supervisor) Run() (Result, error) {
 				if s.opts.FailFast && results[i].Failed() {
 					s.closeQueue()
 				}
-				events <- output.Done(i, t.Label)
+				if !results[i].Interrupted {
+					// A Target that shutdown terminated is not finished.
+					events <- output.Done(i, t.Label)
+				}
 			}
 		}()
 	}
@@ -311,7 +353,7 @@ func (s *Supervisor) Run() (Result, error) {
 	close(events)
 	err := <-printed
 
-	res := Result{Targets: results, PeakRunning: int(s.peak.Load())}
+	res := Result{Targets: results, PeakRunning: int(s.peak.Load()), Interrupted: s.interrupted.Load()}
 	for _, r := range results {
 		if r.Failed() {
 			res.Failed++
@@ -339,6 +381,8 @@ type attemptResult struct {
 	pid      int   // the child's pid, 0 if it never started
 	err      error // spawn failure
 	timedOut bool  // the deadline passed and the child was terminated
+	// interrupted: the child exited non-zero after a shutdown began.
+	interrupted bool
 }
 
 // runTarget occupies a Slot for the Target's whole life: all its Attempts and
@@ -358,7 +402,7 @@ func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.E
 	began := s.clock.Now()
 	id := s.track.start(t.Label, began)
 	r := s.runAttempt(a, events)
-	for a.Number <= s.opts.Retries && retryable(r) {
+	for a.Number <= s.opts.Retries && retryable(r) && !s.stopping() {
 		events <- output.Message(t.Label, retryNotice(a.Number, s.opts.Retries, r)).ForTarget(index)
 		if !s.waitRetry(backoff(s.opts.RetryDelay, a.Number, s.rand)) {
 			break
@@ -375,8 +419,8 @@ func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.E
 		// clock.
 		events <- output.Exit(t.Label, r.pid, r.exitCode, s.clock.Now().Sub(began), a.Number).ForTarget(a.Index)
 	}
-	res := TargetResult{Started: true, Attempts: a.Number, ExitCode: r.exitCode, Err: r.err, TimedOut: r.timedOut}
-	s.track.finish(id, res.Failed())
+	res := TargetResult{Started: true, Attempts: a.Number, ExitCode: r.exitCode, Err: r.err, TimedOut: r.timedOut, Interrupted: r.interrupted}
+	s.track.finish(id, res.Failed(), res.Interrupted)
 	return res
 }
 
@@ -396,6 +440,10 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.WaitDelay = s.waitDelay()
 
+	// Counted before the start, so that a child that has shown itself is
+	// always in the count the shutdown notice gives.
+	s.children.Add(1)
+	defer s.children.Add(-1)
 	if err := cmd.Start(); err != nil {
 		events <- output.Message(a.Target.Label, fmt.Sprintf("failed to start %s: %v", s.opts.Program, err)).ForTarget(a.Index)
 		return attemptResult{exitCode: -1, err: err}
@@ -425,11 +473,10 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 		default:
 			timedOut = true
 			events <- output.Message(a.Target.Label, "timed out after "+shortDuration(s.opts.Timeout))
-			escalated := make(chan struct{})
-			go func() { defer close(escalated); escalate(s.clock, cmd.Process, exited, nil) }()
-			<-exited
-			<-escalated
+			s.terminate(cmd.Process, exited)
 		}
+	case <-s.stop:
+		s.terminate(cmd.Process, exited) // shutdown: see shutdown.go
 	}
 	stdout.close()
 	stderr.close()
@@ -438,6 +485,7 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 	}
 	res := waitOutcome(cmd, err)
 	res.pid, res.timedOut = pid, timedOut
+	res.interrupted = !timedOut && res.exitCode != 0 && s.stopping()
 	return res
 }
 
