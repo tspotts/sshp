@@ -22,6 +22,16 @@ func TestGroupModePrintsHeaderOnEachChangeOfTarget(t *testing.T) {
 	}
 }
 
+func TestGroupModeHeadersTellTargetsWithTheSameLabelApart(t *testing.T) {
+	// Duplicate entries and -t can give two Targets one Label.
+	a, b := output.Line("h", output.Stdout, "a"), output.Line("h", output.Stdout, "b")
+	a.Target, b.Target = 0, 1
+	stdout, _ := run(t, output.Options{Group: true}, a, b)
+	if want := "[h]\na\n[h]\nb\n"; stdout != want {
+		t.Errorf("stdout %q, want %q", stdout, want)
+	}
+}
+
 func TestGroupModeAnonymousPrintsNoHeaders(t *testing.T) {
 	stdout, _ := run(t, output.Options{Group: true, Anonymous: true},
 		output.Line("h1", output.Stdout, "a"),

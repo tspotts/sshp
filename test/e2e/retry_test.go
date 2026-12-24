@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -91,23 +92,27 @@ func TestInvalidRetryFlagsAreUsageErrors(t *testing.T) {
 }
 
 // The one test that uses the real ssh: no server and no network are needed.
-// A name under .invalid never resolves (RFC 6761), so ssh fails at once with
-// its own failure status, 255, which is what sshp must retry on.
+// ProxyCommand=false is a local proxy that fails at once, so ssh never
+// resolves or connects to anything, whatever the machine's ssh configuration
+// says (a command-line -o wins over the config files), and ends with its own
+// failure status, 255, which is what sshp must retry on.
 func TestRealSSHFailureIsExit255AndIsRetried(t *testing.T) {
 	sshPath, err := exec.LookPath("ssh")
 	if err != nil {
 		t.Skip("ssh is not on PATH")
 	}
 	const host = "nonexistent.invalid"
-	opts := []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=2"}
+	opts := []string{"-F", "/dev/null", "-o", "BatchMode=yes", "-o", "ProxyCommand=false", "-o", "ConnectTimeout=2"}
 
-	out, err := exec.Command(sshPath, append(opts, host, "true")...).CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), testutil.DefaultDeadline)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, sshPath, append(opts, host, "true")...).CombinedOutput()
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 255 {
 		t.Fatalf("ssh did not exit 255 for an unresolvable host (err %v, output %q)", err, out)
 	}
 
-	p := startWithEnviron(t, os.Environ(), host+"\n", "-x", sshPath, "-o", "ConnectTimeout=2", "--retries", "1", "--retry-delay", "10ms", "-e", "true")
+	p := startWithEnviron(t, os.Environ(), host+"\n", "-x", sshPath, "-o", "ProxyCommand=false", "-o", "ConnectTimeout=2", "--retries", "1", "--retry-delay", "10ms", "-e", "true")
 	if code := p.wait(t); code != 1 {
 		t.Errorf("exit %d, want 1 (the Target failed after its retry)", code)
 	}

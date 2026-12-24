@@ -54,7 +54,14 @@ func runOnTerminal(t *testing.T, env *testutil.Env, stdoutTTY bool, extra []stri
 		t.Skipf("no known script(1) invocation for %s", runtime.GOOS)
 	}
 	cmd := exec.Command(scriptPath, scriptArgs...)
-	cmd.Env = append(env.Environ(), extra...)
+	// A developer's NO_COLOR would turn the default cases' colour off.
+	var base []string
+	for _, kv := range env.Environ() {
+		if !strings.HasPrefix(kv, "NO_COLOR=") {
+			base = append(base, kv)
+		}
+	}
+	cmd.Env = append(base, extra...)
 	// script copies its stdin to the terminal: keep it open and silent so it
 	// never sees an end of file before sshp is done.
 	stdin, stdinWriter, err := os.Pipe()

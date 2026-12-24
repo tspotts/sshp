@@ -129,6 +129,18 @@ type Rand interface {
 	Float64() float64
 }
 
+// lockedRand serialises draws from a Rand that is not safe for concurrent use.
+type lockedRand struct {
+	mu sync.Mutex
+	r  Rand
+}
+
+func (l *lockedRand) Float64() float64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.r.Float64()
+}
+
 type globalRand struct{}
 
 func (globalRand) Float64() float64 { return rand.Float64() }
@@ -307,6 +319,10 @@ func New(o Options) (*Supervisor, error) {
 	}
 	if s.rand == nil {
 		s.rand = globalRand{}
+	} else {
+		// Slots draw jitter concurrently and a supplied source (such as a
+		// *rand.Rand) need not be safe for that.
+		s.rand = &lockedRand{r: s.rand}
 	}
 	return s, nil
 }

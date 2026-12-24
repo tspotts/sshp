@@ -9,8 +9,19 @@ import (
 // shutdownSignals are the signals that ask for a shutdown: SIGINT (Ctrl-C),
 // SIGTERM (kill) and SIGHUP (the terminal went away). The first one received
 // is Supervisor.Interrupt; each one after it is Supervisor.Force.
+//
+// A signal that was ignored when sshp started (nohup ignores SIGHUP; a shell
+// starts a background job with SIGINT ignored) stays ignored: handling it
+// would undo that, and Notify would also stop the ssh children from inheriting
+// the ignored disposition.
 func shutdownSignals() []os.Signal {
-	return []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP}
+	var sigs []os.Signal
+	for _, sig := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+		if !signal.Ignored(sig) {
+			sigs = append(sigs, sig)
+		}
+	}
+	return sigs
 }
 
 // handleShutdownSignals calls interrupt with the first shutdown signal
@@ -23,7 +34,10 @@ func shutdownSignals() []os.Signal {
 // starts.
 func handleShutdownSignals(interrupt func(os.Signal), force func()) (stop func()) {
 	ch := make(chan os.Signal, 2)
-	signal.Notify(ch, shutdownSignals()...)
+	// signal.Notify with no signals subscribes to every one of them.
+	if sigs := shutdownSignals(); len(sigs) > 0 {
+		signal.Notify(ch, sigs...)
+	}
 	done := make(chan struct{})
 	finished := make(chan struct{})
 	go func() {

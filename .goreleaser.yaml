@@ -28,10 +28,10 @@ archives:
 checksum:
   name_template: checksums.txt
 
-# No generated changelog: the annotated tag's message is the release notes
-# (see release.yml and docs/releasing.md).
-changelog:
-  disable: true
+# The annotated tag's message is the release notes: release.yml passes it as
+# --release-notes, which goreleaser's changelog pipe loads. Do not set
+# `changelog.disable`: that skips the pipe, and the release is published with an
+# empty body. See docs/releasing.md.
 
 release:
   draft: false

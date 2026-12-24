@@ -33,9 +33,3 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-      # helium-hellbender once published releases with an empty body although
-      # --release-notes held the notes, so set the body explicitly too.
-      - name: Set the release notes
-        run: gh release edit "${GITHUB_REF_NAME}" --notes-file "${RUNNER_TEMP}/release-notes.md"
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

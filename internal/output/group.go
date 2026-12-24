@@ -26,10 +26,17 @@ import "io"
 //     not end in one, and (on main, after v1.1.5) ended the output with one.
 //     The printer receives whole lines and always ends them with a newline,
 //     so both hold by construction and there is no state for it.
+type groupKey struct {
+	target int
+	label  string
+}
+
 type groupState struct {
-	// last is the Label of the Target whose header was last written to each
-	// stream, valid once headed is set.
-	last   [2]string
+	// last is the Target (by index) and Label whose header was last written
+	// to each stream, valid once headed is set. Labels need not be unique
+	// (duplicate entries, -t), so the index tells two Targets with the same
+	// Label apart.
+	last   [2]groupKey
 	headed [2]bool
 }
 
@@ -40,8 +47,9 @@ func (p *Printer) groupLine(e Event) error {
 		w, paint, color = p.stderr, p.opts.Stderr, ColorRed
 	}
 	line := paint.Paint(color, e.Text+"\n")
-	if !p.opts.Anonymous && (!p.group.headed[e.Stream] || p.group.last[e.Stream] != e.Label) {
-		p.group.last[e.Stream], p.group.headed[e.Stream] = e.Label, true
+	key := groupKey{e.Target, e.Label}
+	if !p.opts.Anonymous && (!p.group.headed[e.Stream] || p.group.last[e.Stream] != key) {
+		p.group.last[e.Stream], p.group.headed[e.Stream] = key, true
 		line = paint.Header(e.Label) + "\n" + line
 	}
 	_, err := io.WriteString(w, line)
