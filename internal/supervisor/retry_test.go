@@ -311,20 +311,31 @@ func TestConcurrencyRetryKeepsItsSlot(t *testing.T) {
 	}, 1, time.Second, 2, "a", "b", "c")
 	wait := h.start(t)
 	h.WaitStarted("b")
+	// a is between Attempts and still holds its Slot, so c, queued behind the
+	// cap of 2, must not start at any point of the delay. A Slot given up
+	// during the delay would show as c's start here, as a third running
+	// Target when a's retry begins, and in PeakRunning at the end.
 	waitPending(t, clk, 1, "a's retry delay")
-	// a is between Attempts and still holds its Slot: c, queued behind the
-	// cap of 2, has not been given one.
 	if got := h.attempts("c"); got != 0 {
-		t.Fatalf("c started (%d runs) while a was retrying", got)
+		t.Fatalf("c started (%d runs) at the start of a's retry delay", got)
 	}
-	clk.Advance(time.Second)
+	clk.Advance(time.Second - time.Nanosecond)
+	waitPending(t, clk, 1, "a's retry delay to be still running just before its end")
+	if got := h.attempts("c"); got != 0 {
+		t.Fatalf("c started (%d runs) during a's retry delay", got)
+	}
+	clk.Advance(time.Nanosecond)
 	h.WaitStarted("a")
 	if got := h.attempts("c"); got != 0 {
 		t.Fatalf("c started (%d runs) while a's retry was running", got)
 	}
-	h.Release("a")
+	// Only when b ends is there a Slot for c.
+	h.Release("b")
 	h.WaitStarted("c")
-	h.Release("b", "c")
+	if got := h.attempts("a"); got != 2 {
+		t.Errorf("a ran %d times, want 2", got)
+	}
+	h.Release("a", "c")
 	res, err := wait()
 	if err != nil {
 		t.Fatal(err)
