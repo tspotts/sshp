@@ -26,14 +26,14 @@ EXAMPLES:
       sshp -m 1 -f hosts.txt -d -g pkg-manager update
 
 OPTIONS:
-  -a, --anonymous            Hide hostname prefix, defaults to false.
+  -a, --anonymous            Hide the Label prefix, defaults to false.
   -c, --color <on|off|auto>  Set color output, defaults to auto (NO_COLOR is
                              honored unless -c is given).
   -d, --debug                Enable debug info (on stderr), defaults to false.
   -e, --exit-codes           Show command exit codes, defaults to false.
   -f, --file <file>          A file of hosts separated by newlines, defaults
                              to stdin.
-  -g, --group                Group output by hostname (group mode).
+  -g, --group                Group output by Target (group mode).
   -h, --help                 Print this message and exit.
   -j, --join                 Join hosts together by output (join mode).
   -m, --max-jobs <num>       Max processes to run concurrently, defaults
@@ -41,7 +41,7 @@ OPTIONS:
   -n, --dry-run              Don't actually execute subprocesses.
   -s, --silent               Silence all output subprocess stdio, defaults
                              to false.
-  -t, --trim                 Trim hostnames (remove domain) on output,
+  -t, --trim                 Trim Labels (remove domain) on output,
                              defaults to false.
   -v, --version              Print the version number and exit.
   -x, --exec <prog>          Program to execute, defaults to ssh.

@@ -40,16 +40,16 @@ import (
 
 // tracker is the Run's progress, as the status report needs it. New sets total.
 type tracker struct {
-	mu          sync.Mutex
-	total       int
-	started     int // Targets that have taken a Slot, ever
-	ok, failed  int
-	interrupted int          // Targets that a shutdown terminated
-	dropped     int          // Targets taken, then not started because a shutdown began
-	next        int          // id of the next Target to start
-	taken       int          // Targets handed to a Slot, which is the next input index
-	closed      bool         // the queue is closed: no Target will be handed out
-	running     []runningRow // in start order
+	mu                sync.Mutex
+	total             int
+	started           int // Targets that have taken a Slot, ever
+	ok, failed        int
+	interrupted       int          // Targets that a shutdown terminated
+	skippedAfterTaken int          // Targets taken, then not started because a shutdown began
+	next              int          // id of the next Target to start
+	taken             int          // Targets handed to a Slot, which is the next input index
+	closed            bool         // the queue is closed: no Target will be handed out
+	running           []runningRow // in start order
 }
 
 type runningRow struct {
@@ -92,13 +92,13 @@ func (tr *tracker) start(label string, now time.Time) int {
 	return id
 }
 
-// drop records that a Target a Slot had taken was not started after all,
+// skipTaken records that a Target a Slot had taken was not started after all,
 // because a shutdown began in between. It counts as skipped, like the ones
 // nobody took.
-func (tr *tracker) drop() {
+func (tr *tracker) skipTaken() {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
-	tr.dropped++
+	tr.skippedAfterTaken++
 }
 
 // finish records that a Target has ended, and how: failed, interrupted by a
@@ -129,7 +129,7 @@ func (tr *tracker) snapshot(clk clock.Clock) output.StatusReport {
 	r := output.StatusReport{Pending: tr.total - tr.started, OK: tr.ok, Failed: tr.failed, Interrupted: tr.interrupted}
 	if tr.closed {
 		// Targets nobody took will never start: they are Skipped, not pending.
-		r.Skipped = tr.total - tr.taken + tr.dropped
+		r.Skipped = tr.total - tr.taken + tr.skippedAfterTaken
 		r.Pending -= r.Skipped
 	}
 	for _, row := range tr.running {

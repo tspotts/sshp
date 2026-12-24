@@ -442,6 +442,10 @@ func (w *stalledWriter) release() {
 	}
 }
 
+// fillMargin is the one fixed pause in these tests: nothing observable says
+// the child has filled the Event buffer behind a stalled printer.
+func fillMargin() { time.Sleep(300 * time.Millisecond) }
+
 // stallPrinter starts the Run of a child that writes 200000 lines to a stdout
 // that is stalled, and returns once the printer is parked in its first write.
 // The pause that follows lets the child fill the 256-Event buffer and block
@@ -457,7 +461,7 @@ func stallPrinter(t *testing.T, w *stalledWriter, steps ...fakessh.Step) (*harne
 	case <-time.After(testutil.DefaultDeadline):
 		t.Fatal("the printer never wrote")
 	}
-	time.Sleep(300 * time.Millisecond)
+	fillMargin()
 	return h, s, wait
 }
 
@@ -510,7 +514,7 @@ func TestSignalWriteErrorWhileAnInterruptIsQueuedBehindAStalledPrinterDoesNotDea
 	s, wait := h.startSup(t)
 	sup.Store(s)
 	<-w.entered
-	time.Sleep(300 * time.Millisecond) // see stallPrinter
+	fillMargin()
 
 	within(t, 2*time.Second, "Interrupt", func() { s.Interrupt(syscall.SIGINT) })
 	w.release() // the write fails with EPIPE

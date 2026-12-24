@@ -145,7 +145,14 @@ is a subtest.
   starts runs in its own process group, and the cleanup fails the test and
   kills the group if any process in it outlives the test. That covers sshp
   itself and the real `ssh`.
-- Tests wait with gates and `testutil.WaitFor`, never fixed sleeps.
+- Tests wait with gates and `testutil.WaitFor`, never fixed sleeps. The one
+  exception is a stalled stdout: once the printer is parked in a write, nothing
+  observable says the child has filled the 256-Event buffer behind it, so
+  `stallPrinter` and `TestSignalSecondSignalEndsARunWhoseStdoutIsStalled` pause
+  briefly (a margin, not a synchronisation). The fakessh `die` step also sleeps
+  while its own signal is delivered.
+- `test/release` covers `scripts/release-notes.sh` and the goreleaser and
+  workflow config; `test/readme` checks the README against `-h` and the tree.
 - CI repeats the concurrency and signal tests as a flake check
   (`just flake`, which runs
   `go test -race -count=20 -run 'TestConcurrency|TestSignal' ./...`).

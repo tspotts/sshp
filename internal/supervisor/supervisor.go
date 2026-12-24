@@ -343,7 +343,7 @@ func (s *Supervisor) Run() (Result, error) {
 				if s.stopping() {
 					// A shutdown began between take and here: this Target
 					// never starts, and is listed as Skipped.
-					s.track.drop()
+					s.track.skipTaken()
 					return
 				}
 				t := s.opts.Targets[i]
