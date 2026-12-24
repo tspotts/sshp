@@ -52,6 +52,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 //   - NO_COLOR is applied by cli.Parse; an explicit "-c auto" counts as an
 //     explicit -c, so it ignores NO_COLOR and falls back to terminal
 //     detection.
+//   - -j hands the printer every Target's Label (input order) and the
+//     --max-output-length cap; the summary is written when the Run ends, to
+//     stdout.
 //   - -d writes a startup summary (the lines upstream prints, on stderr) before
 //     the Run, then one line per spawn and exit while it runs, and
 //     "finished (T ms)" after it. They share the printer's stderr and its
@@ -66,6 +69,13 @@ func execute(cfg *cli.Config, stdout, stderr io.Writer) int {
 		Silent:    cfg.Silent,
 		ExitCodes: cfg.ExitCodes,
 		Debug:     cfg.Debug,
+	}
+	if cfg.Mode == cli.ModeJoin {
+		labels := make([]string, len(cfg.Targets))
+		for i, t := range cfg.Targets {
+			labels[i] = t.Label
+		}
+		opts.Join = &output.JoinOptions{Labels: labels, MaxOutput: cfg.MaxOutputLength}
 	}
 	supOpts := supervisor.Options{
 		Program:    cfg.Exec,
