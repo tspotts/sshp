@@ -23,8 +23,9 @@
 //     times (#21) without sleeping. The zero values mean the real ones.
 //   - escalate (escalate.go) is the one SIGTERM-then-SIGKILL implementation,
 //     shared by a timeout and by shutdown (#20).
-//   - The Supervisor value is the handle for Interrupt, Force and Status
-//     (#20, #21): it will own the shared state (queue, running children).
+//   - The Supervisor value is the handle for Interrupt and Force (#20) and
+//     Status and Snapshot (progress.go, #21): it owns the shared state (queue,
+//     running children, progress).
 //   - Everything user-visible leaves as an output.Event, so new output (exit
 //     lines, retry notices, skipped lists) is a new Event kind and not a new
 //     write path.
@@ -223,6 +224,10 @@ type Supervisor struct {
 	rand    Rand
 
 	running, peak atomic.Int64
+
+	track  tracker           // progress, for Status (progress.go)
+	emit   sync.Mutex        // guards events
+	events chan output.Event // the printer's input while Run is in progress, else nil
 }
 
 // New validates o and resolves its program with exec.LookPath.
@@ -235,6 +240,7 @@ func New(o Options) (*Supervisor, error) {
 		return nil, fmt.Errorf("%w: %v", ErrProgramNotFound, err)
 	}
 	s := &Supervisor{opts: o, program: path, clock: o.Clock, rand: o.Rand}
+	s.track.total = len(o.Targets)
 	if s.clock == nil {
 		s.clock = clock.Real{}
 	}
@@ -250,6 +256,9 @@ func New(o Options) (*Supervisor, error) {
 // Result.
 func (s *Supervisor) Run() (Result, error) {
 	events := make(chan output.Event, 256)
+	s.emit.Lock()
+	s.events = events
+	s.emit.Unlock()
 	printed := make(chan error, 1)
 	go func() { printed <- output.NewPrinter(s.opts.Stdout, s.opts.Stderr, s.opts.Output).Run(events) }()
 
@@ -275,6 +284,9 @@ func (s *Supervisor) Run() (Result, error) {
 		}()
 	}
 	wg.Wait()
+	s.emit.Lock() // no Status may send once the channel is closed
+	s.events = nil
+	s.emit.Unlock()
 	close(events)
 	err := <-printed
 
@@ -323,6 +335,7 @@ func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.E
 
 	a := Attempt{Target: t, Index: index, Number: 1}
 	began := s.clock.Now()
+	id := s.track.start(t.Label, began)
 	r := s.runAttempt(a, events)
 	if r.pid != 0 && r.err == nil {
 		// One exit report per Target, after all its output, for -e and -d.
@@ -331,7 +344,9 @@ func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.E
 		// clock.
 		events <- output.Exit(t.Label, r.pid, r.exitCode, s.clock.Now().Sub(began), a.Number).ForTarget(a.Index)
 	}
-	return TargetResult{Started: true, Attempts: a.Number, ExitCode: r.exitCode, Err: r.err, TimedOut: r.timedOut}
+	res := TargetResult{Started: true, Attempts: a.Number, ExitCode: r.exitCode, Err: r.err, TimedOut: r.timedOut}
+	s.track.finish(id, res.Failed())
+	return res
 }
 
 // runAttempt spawns the child for a and returns once it has exited and its

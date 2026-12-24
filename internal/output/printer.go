@@ -82,6 +82,8 @@ const (
 	// KindDone says a Target is finished, after all its output. Only join
 	// mode uses it.
 	KindDone
+	// KindStatus is a status report (SIGUSR1); see StatusReport.
+	KindStatus
 )
 
 // Event is one thing for the printer to present.
@@ -99,6 +101,9 @@ type Event struct {
 	ExitCode int
 	Elapsed  time.Duration // from the Target's first spawn to its last reap
 	Attempts int           // how many Attempts the Target took, at least 1
+
+	// KindStatus only.
+	Report StatusReport
 }
 
 // Line is an Event for one line of a child's output.
@@ -235,6 +240,9 @@ func (p *Printer) handle(e Event) error {
 			return err
 		}
 		return nil
+	case KindStatus:
+		_, err := io.WriteString(p.stderr, e.Report.render(p.opts.Stderr))
+		return err
 	default: // KindMessage
 		_, err := io.WriteString(p.stderr, p.opts.Stderr.Header(e.Label)+" "+e.Text+"\n")
 		return err
