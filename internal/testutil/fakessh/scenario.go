@@ -49,3 +49,9 @@ func Gate() Step { return Step{Step: "gate"} }
 
 // ReportStdin prints "stdin: /dev/null" or "stdin: other" to stdout.
 func ReportStdin() Step { return Step{Step: "stdin"} }
+
+// IgnoreSIGTERM makes the fake ignore SIGTERM from here on: it records the
+// signal and carries on. Put it before a Gate or Sleep, so that a test that
+// has seen the gate reached knows the fake is already ignoring. SIGINT and
+// SIGHUP still end the fake, and SIGKILL cannot be ignored.
+func IgnoreSIGTERM() Step { return Step{Step: "ignore-sigterm"} }
