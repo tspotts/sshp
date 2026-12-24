@@ -106,8 +106,14 @@ func (s State) Started() []string {
 // Release opens target's gate.
 func (s State) Release(target string) error { return s.create("release", Key(target), nil) }
 
+// ReleaseAll opens every gate, now and in the future. Test cleanup uses it so
+// a failed test cannot leave fakes blocked at a gate.
+func (s State) ReleaseAll() error { return s.create("release", "*all", nil) }
+
 // IsReleased reports whether target's gate has been opened.
-func (s State) IsReleased(target string) bool { return exists(s.path("release", Key(target))) }
+func (s State) IsReleased(target string) bool {
+	return exists(s.path("release", Key(target))) || exists(s.path("release", "*all"))
+}
 
 // Argv returns the argv (without the program name) recorded for an Attempt.
 func (s State) Argv(target string, attempt int) ([]string, error) {

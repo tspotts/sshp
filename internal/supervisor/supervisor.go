@@ -1,0 +1,257 @@
+// Package supervisor runs one command against many Targets through ssh,
+// at most MaxJobs at a time, and feeds what happens to the output printer.
+//
+// # Shape
+//
+// New resolves the ssh program once; Run executes the whole Run. MaxJobs
+// worker goroutines each pull Targets from an ordered queue (a worker is a
+// Slot) and run a Target's Attempts to completion with runTarget. Each child's
+// stdout and stderr are copied by two goroutines (os/exec's) into lineWriters,
+// which split lines and send output.Events on one channel. A single printer
+// goroutine (output.Printer) is the only writer of stdout and stderr.
+//
+// # Seams for later slices
+//
+//   - Attempt and attemptResult describe one execution; runAttempt performs it.
+//     runTarget is the only caller and the place for the Attempt loop: retries
+//     (#18) wrap runAttempt there, keeping the Slot, and timeouts and the
+//     injected clock (#16) go into runAttempt and Options. Options is where
+//     Clock and Rand injection will be added; the zero value means real time.
+//   - The Supervisor value is the handle for Interrupt, Force and Status
+//     (#20, #21): it will own the shared state (queue, running children).
+//   - Everything user-visible leaves as an output.Event, so new output (exit
+//     lines, retry notices, skipped lists) is a new Event kind and not a new
+//     write path.
+//   - Result.Targets is indexed like Options.Targets, so Skipped Targets
+//     (#19) are the entries that were never started.
+//
+// # Unspecified choices made here
+//
+//   - Options.Program is resolved with exec.LookPath in New, once; a failure
+//     wraps ErrProgramNotFound (exit 3) and nothing has run. The -x program is
+//     resolved the same way.
+//   - Options.Env is the children's environment; nil inherits sshp's own. Tests
+//     use it to point the supervisor at a scenario without touching the
+//     process environment.
+//   - Children's stdin is nil, which os/exec connects to /dev/null.
+//   - A child is waited for with cmd.Wait, which returns once the process has
+//     exited and both pipes reached EOF. That is the Slot-release rule; bounding
+//     the drain of leaked pipes (WaitDelay) is #15's job.
+//   - stdout and stderr are separate streams, so their relative order within
+//     one Target is not guaranteed. Output lines of different Targets arrive
+//     in no particular order. Line order within one stream is preserved.
+//   - A final line without a newline is completed. Lines are never truncated.
+//   - Death by signal is a Target failure with ExitCode -1 (as os/exec reports
+//     it); #15 turns that into 128+signal.
+//   - A spawn failure is a Target failure: a Message "failed to start <prog>:
+//     <err>" on stderr, TargetResult.Err set, ExitCode -1.
+//   - Result.PeakRunning is the most Slots ever in use at once. Tests assert
+//     the -m cap with it in addition to the gates.
+//   - A printer write error is returned from Run (after the Run completes) and
+//     maps to exit 3; EPIPE special-casing (exit 4) belongs to #20.
+package supervisor
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"sync"
+	"sync/atomic"
+
+	"github.com/tspotts/sshp/internal/hosts"
+	"github.com/tspotts/sshp/internal/output"
+)
+
+// ErrProgramNotFound is wrapped by the error New returns when the ssh program
+// cannot be found.
+var ErrProgramNotFound = errors.New("program not found")
+
+// Options describes a Run.
+type Options struct {
+	// Program is ssh, or the -x override.
+	Program string
+	// SSHOptions are passed as -o values in order. The caller appends the
+	// BatchMode=yes default last so a user-supplied BatchMode wins.
+	SSHOptions []string
+	Quiet      bool     // -q
+	Identities []string // -i
+	Login      string   // -l
+	Port       string   // -p
+	// Command is the remote command, one argv entry per word.
+	Command []string
+
+	Targets []hosts.Target
+	// MaxJobs is the number of Slots; it must be at least 1.
+	MaxJobs int
+
+	Stdout, Stderr io.Writer
+	// Env is the environment of the children; nil inherits sshp's.
+	Env []string
+}
+
+// Argv returns the arguments for ssh to run Options.Command on dest:
+// [-o...] [-q] [-i] [-l] [-p] dest command...
+func Argv(o Options, dest string) []string {
+	var argv []string
+	for _, opt := range o.SSHOptions {
+		argv = append(argv, "-o", opt)
+	}
+	if o.Quiet {
+		argv = append(argv, "-q")
+	}
+	for _, id := range o.Identities {
+		argv = append(argv, "-i", id)
+	}
+	if o.Login != "" {
+		argv = append(argv, "-l", o.Login)
+	}
+	if o.Port != "" {
+		argv = append(argv, "-p", o.Port)
+	}
+	argv = append(argv, dest)
+	return append(argv, o.Command...)
+}
+
+// TargetResult is what happened to one Target.
+type TargetResult struct {
+	Started  bool
+	Attempts int
+	// ExitCode is the child's exit status, or -1 if it died from a signal or
+	// never started.
+	ExitCode int
+	// Err is set when the child could not be started.
+	Err error
+}
+
+// Failed reports whether the Target counts as a failure.
+func (r TargetResult) Failed() bool { return r.Started && (r.Err != nil || r.ExitCode != 0) }
+
+// Result summarises a Run. Targets is indexed like Options.Targets.
+type Result struct {
+	Targets []TargetResult
+	// Failed is the number of Targets that failed.
+	Failed int
+	// PeakRunning is the largest number of Slots in use at one time.
+	PeakRunning int
+}
+
+// Supervisor runs one Run.
+type Supervisor struct {
+	opts    Options
+	program string // resolved path
+
+	running, peak atomic.Int64
+}
+
+// New validates o and resolves its program with exec.LookPath.
+func New(o Options) (*Supervisor, error) {
+	if o.MaxJobs < 1 {
+		return nil, fmt.Errorf("supervisor: MaxJobs must be at least 1, got %d", o.MaxJobs)
+	}
+	path, err := exec.LookPath(o.Program)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrProgramNotFound, err)
+	}
+	return &Supervisor{opts: o, program: path}, nil
+}
+
+// Run executes the command against every Target and returns when all are
+// finished and all output has been written. The error is a Run-level failure
+// (currently only a failed write of the output); Target failures are in the
+// Result.
+func (s *Supervisor) Run() (Result, error) {
+	events := make(chan output.Event, 256)
+	printed := make(chan error, 1)
+	go func() { printed <- output.NewPrinter(s.opts.Stdout, s.opts.Stderr).Run(events) }()
+
+	results := make([]TargetResult, len(s.opts.Targets))
+	queue := make(chan int, len(s.opts.Targets))
+	for i := range s.opts.Targets {
+		queue <- i
+	}
+	close(queue)
+
+	var wg sync.WaitGroup
+	for range min(s.opts.MaxJobs, len(s.opts.Targets)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range queue {
+				results[i] = s.runTarget(s.opts.Targets[i], events)
+			}
+		}()
+	}
+	wg.Wait()
+	close(events)
+	err := <-printed
+
+	res := Result{Targets: results, PeakRunning: int(s.peak.Load())}
+	for _, r := range results {
+		if r.Failed() {
+			res.Failed++
+		}
+	}
+	if err != nil {
+		return res, fmt.Errorf("writing output: %w", err)
+	}
+	return res, nil
+}
+
+// Attempt is one execution of the command against a Target. Number counts
+// from 1.
+type Attempt struct {
+	Target hosts.Target
+	Number int
+}
+
+// attemptResult is how an Attempt ended.
+type attemptResult struct {
+	exitCode int   // -1 for a signal death or a spawn failure
+	err      error // spawn failure
+}
+
+// runTarget occupies a Slot for the Target's whole life: all its Attempts and
+// the delays between them. Today a Target has exactly one Attempt.
+func (s *Supervisor) runTarget(t hosts.Target, events chan<- output.Event) TargetResult {
+	n := s.running.Add(1)
+	defer s.running.Add(-1)
+	for {
+		p := s.peak.Load()
+		if n <= p || s.peak.CompareAndSwap(p, n) {
+			break
+		}
+	}
+
+	a := Attempt{Target: t, Number: 1}
+	r := s.runAttempt(a, events)
+	return TargetResult{Started: true, Attempts: a.Number, ExitCode: r.exitCode, Err: r.err}
+}
+
+// runAttempt spawns the child for a and returns once it has exited and its
+// output has been fully handed to the printer.
+func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptResult {
+	cmd := exec.Command(s.program, Argv(s.opts, a.Target.Dest)...)
+	cmd.Env = s.opts.Env // Stdin is left nil: /dev/null
+	stdout := &lineWriter{label: a.Target.Label, stream: output.Stdout, events: events}
+	stderr := &lineWriter{label: a.Target.Label, stream: output.Stderr, events: events}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+
+	if err := cmd.Start(); err != nil {
+		events <- output.Message(a.Target.Label, fmt.Sprintf("failed to start %s: %v", s.opts.Program, err))
+		return attemptResult{exitCode: -1, err: err}
+	}
+	err := cmd.Wait()
+	stdout.flush()
+	stderr.flush()
+
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil:
+		return attemptResult{}
+	case errors.As(err, &exitErr):
+		return attemptResult{exitCode: exitErr.ExitCode()}
+	default:
+		return attemptResult{exitCode: -1, err: err}
+	}
+}
