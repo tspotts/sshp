@@ -12,6 +12,7 @@ import (
 // an unterminated final line.
 type lineWriter struct {
 	label  string
+	target int // index of the Target, for output.Event.Target
 	stream output.Stream
 	events chan<- output.Event
 	buf    []byte // the incomplete line so far
@@ -33,7 +34,7 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 }
 
 func (w *lineWriter) emit(line []byte) {
-	w.events <- output.Line(w.label, w.stream, string(line))
+	w.events <- output.Line(w.label, w.stream, string(line)).ForTarget(w.target)
 }
 
 func (w *lineWriter) flush() {

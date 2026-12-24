@@ -433,3 +433,47 @@ func TestOutputOptionsApplyToChildOutput(t *testing.T) {
 		t.Errorf("stdout %q, want %q", h.stdout.String(), want)
 	}
 }
+
+func joinHarness(t *testing.T, sc fakessh.Scenario, maxJobs int, names ...string) *harness {
+	t.Helper()
+	h := newHarness(t, sc, maxJobs, names...)
+	h.opts.Output.Join = &output.JoinOptions{Labels: names, MaxOutput: 1 << 20}
+	return h
+}
+
+func TestJoinModeMergesStreamsInWriteOrder(t *testing.T) {
+	// Sleep(0) only flushes, so each Target writes stdout, stderr, stdout in
+	// that order. Were the streams read separately the order would vary
+	// between Targets and they would not group.
+	script := []fakessh.Step{
+		fakessh.Stdout("1"), fakessh.Sleep(0), fakessh.Stderr("2"), fakessh.Sleep(0), fakessh.Stdout("3"),
+	}
+	sc := fakessh.Scenario{}
+	var names []string
+	for i := range 20 {
+		n := fmt.Sprintf("h%02d", i)
+		names = append(names, n)
+		sc[n] = [][]fakessh.Step{script}
+	}
+	h := joinHarness(t, sc, 20, names...)
+	if _, err := h.run(t); err != nil {
+		t.Fatal(err)
+	}
+	want := "finished with 1 unique result\n\nhosts (20/20): " + strings.Join(names, " ") + "\n1\n2\n3\n\n"
+	if h.stdout.String() != want || h.stderr.String() != "" {
+		t.Errorf("stdout %q\nwant %q\nstderr %q", h.stdout.String(), want, h.stderr.String())
+	}
+}
+
+func TestJoinModeSeparatesDuplicateTargets(t *testing.T) {
+	// The same Target twice: attempt scripts are per Target name, so both
+	// print the same, but each is its own entry in the summary.
+	h := joinHarness(t, fakessh.Scenario{"h": {{fakessh.Stdout("x")}}}, 2, "h", "h")
+	if _, err := h.run(t); err != nil {
+		t.Fatal(err)
+	}
+	want := "finished with 1 unique result\n\nhosts (2/2): h h\nx\n\n"
+	if h.stdout.String() != want {
+		t.Errorf("stdout %q want %q", h.stdout.String(), want)
+	}
+}

@@ -38,7 +38,8 @@
 //     exited and both pipes reached EOF. That is the Slot-release rule; bounding
 //     the drain of leaked pipes (WaitDelay) is #15's job.
 //   - stdout and stderr are separate streams, so their relative order within
-//     one Target is not guaranteed. Output lines of different Targets arrive
+//     one Target is not guaranteed, except in join mode (Output.Join set),
+//     where both go down one pipe and arrive as one stream in write order. Output lines of different Targets arrive
 //     in no particular order. Line order within one stream is preserved.
 //   - A final line without a newline is completed. Lines are never truncated.
 //   - Death by signal is a Target failure with ExitCode -1 (as os/exec reports
@@ -193,7 +194,11 @@ func (s *Supervisor) Run() (Result, error) {
 		go func() {
 			defer wg.Done()
 			for i := range queue {
-				results[i] = s.runTarget(s.opts.Targets[i], events)
+				t := s.opts.Targets[i]
+				// Start and Done bracket a Target's Events for join mode.
+				events <- output.Start(i, t.Label)
+				results[i] = s.runTarget(i, t, events)
+				events <- output.Done(i, t.Label)
 			}
 		}()
 	}
@@ -217,6 +222,9 @@ func (s *Supervisor) Run() (Result, error) {
 // from 1.
 type Attempt struct {
 	Target hosts.Target
+	// Index is the Target's position in Options.Targets; it goes on every
+	// Event the Attempt sends so the printer can tell duplicate Targets apart.
+	Index  int
 	Number int
 }
 
@@ -229,7 +237,7 @@ type attemptResult struct {
 
 // runTarget occupies a Slot for the Target's whole life: all its Attempts and
 // the delays between them. Today a Target has exactly one Attempt.
-func (s *Supervisor) runTarget(t hosts.Target, events chan<- output.Event) TargetResult {
+func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.Event) TargetResult {
 	n := s.running.Add(1)
 	defer s.running.Add(-1)
 	for {
@@ -239,14 +247,14 @@ func (s *Supervisor) runTarget(t hosts.Target, events chan<- output.Event) Targe
 		}
 	}
 
-	a := Attempt{Target: t, Number: 1}
+	a := Attempt{Target: t, Index: index, Number: 1}
 	began := time.Now()
 	r := s.runAttempt(a, events)
 	if r.pid != 0 && r.err == nil {
 		// One exit report per Target, after all its output, for -e and -d.
 		// Elapsed spans the Target's whole life, so with retries it will
 		// include the delays between Attempts.
-		events <- output.Exit(t.Label, r.pid, r.exitCode, time.Since(began), a.Number)
+		events <- output.Exit(t.Label, r.pid, r.exitCode, time.Since(began), a.Number).ForTarget(a.Index)
 	}
 	return TargetResult{Started: true, Attempts: a.Number, ExitCode: r.exitCode, Err: r.err}
 }
@@ -256,12 +264,18 @@ func (s *Supervisor) runTarget(t hosts.Target, events chan<- output.Event) Targe
 func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptResult {
 	cmd := exec.Command(s.program, Argv(s.opts, a.Target.Dest)...)
 	cmd.Env = s.opts.Env // Stdin is left nil: /dev/null
-	stdout := &lineWriter{label: a.Target.Label, stream: output.Stdout, events: events}
-	stderr := &lineWriter{label: a.Target.Label, stream: output.Stderr, events: events}
+	stdout := &lineWriter{label: a.Target.Label, target: a.Index, stream: output.Stdout, events: events}
+	stderr := &lineWriter{label: a.Target.Label, target: a.Index, stream: output.Stderr, events: events}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
+	if s.opts.Output.Join != nil {
+		// Join mode wants one stream per Target in the order the child wrote
+		// it. os/exec gives both of a child's streams one pipe, and one
+		// goroutine, when they are the same writer.
+		cmd.Stderr = stdout
+	}
 
 	if err := cmd.Start(); err != nil {
-		events <- output.Message(a.Target.Label, fmt.Sprintf("failed to start %s: %v", s.opts.Program, err))
+		events <- output.Message(a.Target.Label, fmt.Sprintf("failed to start %s: %v", s.opts.Program, err)).ForTarget(a.Index)
 		return attemptResult{exitCode: -1, err: err}
 	}
 	pid := cmd.Process.Pid
