@@ -33,9 +33,9 @@ import (
 //     the printer, or after it has stopped it) does nothing: there is no
 //     stderr writer to give the report to, and writing it from here would
 //     break the single-writer rule.
-//
-// For #18: call tracker.attempt(id, n) when a retry Attempt begins, so the
-// report shows the right Attempt number. runTarget keeps id from start.
+//   - A retrying Target shows the Attempt that last began: during a retry
+//     delay that is the Attempt that just failed, and the next number appears
+//     when the next Attempt begins (runTarget calls tracker.attempt).
 
 // tracker is the Run's progress, as the status report needs it. New sets total.
 type tracker struct {
@@ -106,5 +106,17 @@ func (s *Supervisor) Status() {
 	defer s.emit.Unlock()
 	if s.events != nil {
 		s.events <- e
+	}
+}
+
+// attempt records that the Target with this id has begun Attempt n.
+func (tr *tracker) attempt(id, n int) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	for i := range tr.running {
+		if tr.running[i].id == id {
+			tr.running[i].attempt = n
+			return
+		}
 	}
 }

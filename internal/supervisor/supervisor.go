@@ -14,12 +14,12 @@
 //
 //   - Attempt and attemptResult describe one execution; runAttempt performs it,
 //     including its --timeout. runTarget is the only caller and the place for
-//     the Attempt loop: retries (#18) wrap runAttempt there, keeping the Slot,
-//     and must not retry an attemptResult with timedOut set.
+//     the Attempt loop: retries (retry.go) wrap runAttempt there, keeping the
+//     Slot, and never retry an attemptResult with timedOut set.
 //   - Options.Clock and Options.Rand are the injected time and randomness.
 //     Everything that waits or measures time goes through s.clock (Now and
 //     timers; see package clock and its Fake), never the time package, so
-//     tests drive deadlines, the kill grace, retry delays (#18) and elapsed
+//     tests drive deadlines, the kill grace, retry delays and elapsed
 //     times (#21) without sleeping. The zero values mean the real ones.
 //   - escalate (escalate.go) is the one SIGTERM-then-SIGKILL implementation,
 //     shared by a timeout and by shutdown (#20).
@@ -70,8 +70,11 @@
 //     whatever the exit status, including 0 after a handled SIGTERM. If the
 //     child exits at the same moment as the deadline, the exit wins.
 //   - Options.Rand is any value with Float64() float64, in [0,1): both
-//     *rand.Rand of math/rand/v2 and a test's constant satisfy it. Nothing
-//     uses it before #18 (retry jitter); nil means the package-level source.
+//     *rand.Rand of math/rand/v2 and a test's constant satisfy it. Retry
+//     jitter (retry.go) is its one use; nil means the package-level source.
+//   - Retries (--retries, --retry-delay) are described in retry.go: what is
+//     retried, the notice, the backoff and jitter formula, and the cancellable
+//     delay (halt) that shutdown (#20) calls.
 //   - A spawn failure is a Target failure: a Message "failed to start <prog>:
 //     <err>" on stderr, TargetResult.Err set, ExitCode -1.
 //   - Each Target that gets a child also sends an output.Debug "<pid> <dest>
@@ -149,6 +152,13 @@ type Options struct {
 	// ssh process; 0 means none.
 	Timeout time.Duration
 
+	// Retries is how many more Attempts a Target gets after an ssh failure
+	// (exit 255) or a failure to start; 0 means none. See retry.go.
+	Retries int
+	// RetryDelay is the delay before the first retry; each further retry
+	// doubles it, with jitter from Rand. See retry.go.
+	RetryDelay time.Duration
+
 	// Clock is the source of time; nil means the real clock.
 	Clock clock.Clock
 	// Rand is the source of randomness; nil means math/rand/v2's global one.
@@ -225,6 +235,9 @@ type Supervisor struct {
 
 	running, peak atomic.Int64
 
+	stop     chan struct{} // closed by halt: cancels retry delays
+	stopOnce sync.Once
+
 	track  tracker           // progress, for Status (progress.go)
 	emit   sync.Mutex        // guards events
 	events chan output.Event // the printer's input while Run is in progress, else nil
@@ -239,7 +252,7 @@ func New(o Options) (*Supervisor, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrProgramNotFound, err)
 	}
-	s := &Supervisor{opts: o, program: path, clock: o.Clock, rand: o.Rand}
+	s := &Supervisor{opts: o, program: path, clock: o.Clock, rand: o.Rand, stop: make(chan struct{})}
 	s.track.total = len(o.Targets)
 	if s.clock == nil {
 		s.clock = clock.Real{}
@@ -337,10 +350,20 @@ func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.E
 	began := s.clock.Now()
 	id := s.track.start(t.Label, began)
 	r := s.runAttempt(a, events)
+	for a.Number <= s.opts.Retries && retryable(r) {
+		events <- output.Message(t.Label, retryNotice(a.Number, s.opts.Retries, r)).ForTarget(index)
+		if !s.waitRetry(backoff(s.opts.RetryDelay, a.Number, s.rand)) {
+			break
+		}
+		a.Number++
+		s.track.attempt(id, a.Number)
+		events <- output.AttemptStart(index, t.Label, a.Number)
+		r = s.runAttempt(a, events)
+	}
 	if r.pid != 0 && r.err == nil {
 		// One exit report per Target, after all its output, for -e and -d.
-		// Elapsed spans the Target's whole life, so with retries it will
-		// include the delays between Attempts. It is measured on the injected
+		// Elapsed spans the Target's whole life, so with retries it
+		// includes the delays between Attempts. It is measured on the injected
 		// clock.
 		events <- output.Exit(t.Label, r.pid, r.exitCode, s.clock.Now().Sub(began), a.Number).ForTarget(a.Index)
 	}
