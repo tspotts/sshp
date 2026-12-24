@@ -1,6 +1,6 @@
 # Releasing sshp
 
-Pushing a tag that matches `v*` runs [`.github/workflows/release.yml`](../.github/workflows/release.yml), which runs GoReleaser (`.goreleaser.yaml`). It builds tarballs for linux and darwin on amd64 and arm64, writes `checksums.txt`, creates the GitHub Release, and pushes the `sshp` cask to `Casks/sshp.rb` in `tspotts/homebrew-sshp`. Nothing else triggers it. Pull requests run `goreleaser check` and a snapshot build (`release-check` in `ci.yml`), which publish nothing.
+Pushing a tag that matches `v*` runs [`.github/workflows/release.yml`](../.github/workflows/release.yml), which runs GoReleaser (`.goreleaser.yaml`). It builds tarballs for linux and darwin on amd64 and arm64, writes `checksums.txt`, creates the GitHub Release, and pushes the `sshp` cask to `Casks/sshp.rb` in `tspotts/homebrew-sshp`. Nothing else triggers it. Pull requests run `goreleaser check` and a snapshot build (`just release-check`, from the `release-check` job in `ci.yml`), which publish nothing.
 
 Versions are SemVer tags, `vX.Y.Z`, starting at v0.1.0. `sshp -v` prints the tag (the build stamps `main.version`); a `go install ...@v0.1.0` build prints the module version instead, and a plain local build prints `dev`.
 

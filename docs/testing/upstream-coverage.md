@@ -146,8 +146,9 @@ is a subtest.
   kills the group if any process in it outlives the test. That covers sshp
   itself and the real `ssh`.
 - Tests wait with gates and `testutil.WaitFor`, never fixed sleeps.
-- CI repeats the concurrency and signal tests as a flake check:
-  `go test -race -count=20 -run 'TestConcurrency|TestSignal' ./...`.
+- CI repeats the concurrency and signal tests as a flake check
+  (`just flake`, which runs
+  `go test -race -count=20 -run 'TestConcurrency|TestSignal' ./...`).
 - CI runs on ubuntu only until the first release; macOS jobs are off because
   its runners are scarce. A darwin cross-compile step keeps the macOS-only
   files building, but nothing runs the tests on macOS yet.

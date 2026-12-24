@@ -1,9 +1,10 @@
 # Make ran recipes with /bin/sh whatever PATH held; keep that.
 set shell := ["/bin/sh", "-cu"]
 
-# Each recipe mirrors a step of .github/workflows/ci.yml, so a green `just
-# check` predicts a green CI. CI pins golangci-lint (GOLANGCI_LINT_VERSION in
-# ci.yml); a different local version may report different findings.
+# CI (.github/workflows/ci.yml) runs these recipes, so a change here changes
+# local runs and CI together, and a green `just check` predicts a green CI. CI
+# pins golangci-lint (GOLANGCI_LINT_VERSION in ci.yml); a different local
+# version may report different findings.
 
 [private]
 default:
