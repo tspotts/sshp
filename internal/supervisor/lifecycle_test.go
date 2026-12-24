@@ -199,3 +199,27 @@ func TestPipeCreationFailureEndsTheRunWithExit3(t *testing.T) {
 		t.Errorf("stdout %q", h.stdout.String())
 	}
 }
+
+// epipeWriter is an output stream whose reader has gone away.
+type epipeWriter struct{}
+
+func (epipeWriter) Write([]byte) (int, error) { return 0, syscall.EPIPE }
+
+func TestPipeCreationFailureStaysExit3WhenStderrIsClosedToo(t *testing.T) {
+	// The Skipped listing goes to stderr; its EPIPE must not hide the
+	// Run-level error and turn exit 3 into a quiet 4.
+	h := newHarness(t, fakessh.Scenario{"a": {{fakessh.Stdout("x")}}, "b": {{fakessh.Stdout("x")}}}, 1, "a", "b")
+	h.opts.Stderr = epipeWriter{}
+	s, err := supervisor.New(h.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetPipe(func() (*os.File, *os.File, error) { return nil, nil, errors.New("too many open files") })
+	res, err := s.Run()
+	if err == nil || errors.Is(err, syscall.EPIPE) {
+		t.Fatalf("Run error = %v, want the pipe error", err)
+	}
+	if got := supervisor.ExitCode(res, err); got != supervisor.ExitInternal {
+		t.Errorf("exit %d, want %d", got, supervisor.ExitInternal)
+	}
+}

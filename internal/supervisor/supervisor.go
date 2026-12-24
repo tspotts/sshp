@@ -399,11 +399,13 @@ func (s *Supervisor) Run() (Result, error) {
 			res.Failed++
 		}
 	}
-	if err != nil {
-		return res, fmt.Errorf("writing output: %w", err)
-	}
+	// A Run-level failure comes first: a printer error beside it (EPIPE on a
+	// closed stderr, say) must not turn exit 3 into a quiet 4.
 	if f := s.fatalErr(); f != nil {
 		return res, fmt.Errorf("creating pipes: %w", f)
+	}
+	if err != nil {
+		return res, fmt.Errorf("writing output: %w", err)
 	}
 	return res, nil
 }
@@ -608,7 +610,11 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 	// Drain: ssh is gone (or abandoned); give the copies WaitDelay to reach end
 	// of file, or until Force, then close the pipes to cut off a holder.
 	if !abandoned {
-		s.drain(copied, len(copies), readers)
+		writers := make([]*lineWriter, len(copies))
+		for i, c := range copies {
+			writers[i] = c.w
+		}
+		s.drain(copied, writers, readers)
 	} else {
 		closeFiles(readers)
 	}
@@ -638,17 +644,42 @@ func (s *Supervisor) startFailed(a Attempt, events chan<- output.Event, err erro
 	return attemptResult{exitCode: -1, err: err}
 }
 
-// drain waits for n copies to finish, at most waitDelay and not past Force,
-// and then closes the read ends, which ends any copy still blocked because a
-// process the child left behind holds the write end open.
-func (s *Supervisor) drain(copied <-chan struct{}, n int, readers []*os.File) {
+// drain waits for the copies of writers to finish, at most waitDelay and not
+// past Force, and then closes the read ends, which ends any copy still blocked
+// because a process the child left behind holds the write end open.
+//
+// The time a copy spends handing Events to the printer is not counted: it is
+// waiting for a slow or paused reader of sshp's output, not for the pipe, and
+// closing the pipe then would throw away output ssh had already written. Each
+// time the timer fires it is re-armed for the delivery time that has passed
+// since the last look, until a whole interval goes by with none. Only Force
+// ends the wait for a printer that never unblocks, which is the point: output
+// is not dropped because the reader is slow.
+func (s *Supervisor) drain(copied <-chan struct{}, writers []*lineWriter, readers []*os.File) {
 	t := time.NewTimer(s.waitDelay())
 	defer t.Stop()
-	for left := n; left > 0; {
+	blocked := func() time.Duration {
+		now := time.Now()
+		var total time.Duration
+		for _, w := range writers {
+			total += w.blockedTime(now)
+		}
+		return total
+	}
+	// The counters run from the start of the Attempt; only delivery time from
+	// here on belongs to this wait. Delivery time already past (a printer that
+	// stalled while ssh ran) must not buy a pipe holder more time.
+	counted := blocked() // delivery time already given back
+	for left := len(writers); left > 0; {
 		select {
 		case <-copied:
 			left--
 		case <-t.C:
+			if total := blocked(); total > counted {
+				t.Reset(total - counted)
+				counted = total
+				continue
+			}
 			left = 0
 		case <-s.force:
 			left = 0

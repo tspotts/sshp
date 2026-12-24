@@ -529,3 +529,61 @@ func TestSignalWriteErrorWhileAnInterruptIsQueuedBehindAStalledPrinterDoesNotDea
 		t.Errorf("exit %d, want 4", code)
 	}
 }
+
+func TestDrainDoesNotCountTimeSpentWaitingForTheOutputReader(t *testing.T) {
+	// ssh writes about 65 KB and exits with nothing holding its pipe, but the
+	// reader of sshp's stdout is paused, so the copy sits in a send with bytes
+	// still in the pipe. The pause outlasts WaitDelay; none of it may be lost.
+	const lines = 6000
+	w := newStalledWriter(nil)
+	h := newHarness(t, fakessh.Scenario{"a": {{fakessh.Generate("stdout", lines, 0)}}}, 1, "a")
+	var sink lockedBuffer
+	h.opts.Stdout = &gatedWriter{stall: w, sink: &sink}
+	h.opts.WaitDelay = 50 * time.Millisecond
+	t.Cleanup(w.release)
+	_, wait := h.startSup(t)
+	select {
+	case <-w.entered:
+	case <-time.After(testutil.DefaultDeadline):
+		t.Fatal("the printer never wrote")
+	}
+	fillMargin() // several WaitDelays pass while the printer is parked
+	w.release()
+	res, err := wait()
+	if err != nil || res.Failed != 0 {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+	if got := strings.Count(sink.String(), "\n"); got != lines {
+		t.Errorf("%d lines reached stdout, want %d", got, lines)
+	}
+	if strings.Contains(h.stderr.String(), "abandoned") {
+		t.Errorf("stderr %q: the pipe was abandoned", h.stderr.String())
+	}
+}
+
+// gatedWriter blocks its first write on stall, then writes to sink.
+type gatedWriter struct {
+	stall *stalledWriter
+	sink  *lockedBuffer
+}
+
+func (g *gatedWriter) Write(p []byte) (int, error) {
+	if _, err := g.stall.Write(nil); err != nil {
+		return 0, err
+	}
+	return g.sink.Write(p)
+}
+
+func TestDrainCutsOffAPipeHolderAfterWaitDelayEvenIfThePrinterStalledEarlier(t *testing.T) {
+	// The printer stalled for minutes while ssh ran; that time is past. A pipe
+	// holder after ssh exits still gets only WaitDelay.
+	h := newHarness(t, fakessh.Scenario{"a": {{fakessh.Stdout("x")}}}, 1, "a")
+	h.opts.WaitDelay = 50 * time.Millisecond
+	s, err := supervisor.New(h.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if took := s.DrainAfterBlocked(5 * time.Minute); took > 2*time.Second {
+		t.Errorf("drain took %v, want about the 50ms WaitDelay", took)
+	}
+}

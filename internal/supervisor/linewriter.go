@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"io"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/tspotts/sshp/internal/output"
 )
@@ -25,6 +27,13 @@ type lineWriter struct {
 	// that a stream without newlines costs bounded memory. Join mode sets it:
 	// it holds a capped prefix and a hash, never the line.
 	chunk int
+
+	// blocked is the time spent inside send, and blockedSince the unix
+	// nanoseconds at which the send in progress began (0: none). A reader of
+	// these needs no lock, so drain can ask while a Write waits for the
+	// printer.
+	blocked      atomic.Int64
+	blockedSince atomic.Int64
 
 	mu     sync.Mutex
 	buf    []byte // the incomplete line so far
@@ -113,11 +122,37 @@ func (w *lineWriter) close() {
 func (w *lineWriter) emit(line []byte, partial bool) {
 	e := output.Line(w.label, w.stream, string(line)).ForTarget(w.target)
 	e.Partial = partial
-	w.send(e)
+	w.deliver(e)
 }
 
 // emitPiece sends the start of an unfinished line.
 func (w *lineWriter) emitPiece(piece []byte) {
 	w.inLine = true
 	w.emit(piece, true)
+}
+
+// deliver hands e to the printer, timing how long that takes: a printer that
+// is slow or paused blocks it, and drain does not count that time against the
+// pipe.
+func (w *lineWriter) deliver(e output.Event) {
+	start := time.Now()
+	w.blockedSince.Store(start.UnixNano())
+	w.send(e)
+	w.blocked.Add(int64(time.Since(start)))
+	w.blockedSince.Store(0)
+}
+
+// blockedTime is the total time this writer has spent delivering Events,
+// including a delivery still in progress. It can lag the truth
+// but never overshoots, and so never decreases between calls.
+func (w *lineWriter) blockedTime(now time.Time) time.Duration {
+	// The total first, then the start of the delivery in progress: one that
+	// ends between the reads is missed by this call and counted by the next,
+	// never counted twice, so the figure never overshoots.
+	total := time.Duration(w.blocked.Load())
+	since := w.blockedSince.Load()
+	if since != 0 {
+		total += now.Sub(time.Unix(0, since))
+	}
+	return total
 }
