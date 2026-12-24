@@ -159,3 +159,10 @@ func TestGateRecordsStartedAndWaitsForRelease(t *testing.T) {
 		t.Errorf("stdout=%q", out.String())
 	}
 }
+
+func TestCloseOutputDiscardsLaterOutputButKeepsRunning(t *testing.T) {
+	code, out, errOut, _ := invoke(t, fakessh.Scenario{"h": {{fakessh.Stdout("before"), fakessh.CloseOutput(), fakessh.Stdout("after"), fakessh.Stderr("after"), fakessh.Exit(5)}}}, "h", "c")
+	if code != 5 || out != "before\n" || errOut != "" {
+		t.Errorf("code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+}

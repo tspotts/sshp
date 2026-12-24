@@ -47,6 +47,12 @@
 // that never releases, the gate gives up after GateTimeout and exits
 // ExitGateTimeout, so a leaked fake cannot outlive the suite by long.
 //
+// The die step kills the fake with a signal; holdpipe spawns a grandchild (the
+// fakessh binary re-executed with FAKESSH_HOLDER set) that inherits stdout and
+// stderr and keeps them open until State.ReleaseHolder or ReleaseAll, with its
+// pid recorded as pid/<key>.<n>.holder; closeoutput closes the fake's own
+// stdout and stderr and carries on.
+//
 // On SIGINT, SIGTERM or SIGHUP the fake records the signal and exits with
 // 128+signal. It does not die by the signal, so tests can read the record.
 package fakessh
@@ -57,6 +63,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strconv"
 	"syscall"
@@ -67,6 +74,10 @@ import (
 const (
 	EnvScenario = "FAKESSH_SCENARIO"
 	EnvState    = "FAKESSH_STATE"
+	// EnvHolder, when set, makes the program a pipe holder (see HoldPipe)
+	// for the Target it names, instead of a fake ssh. Only the holdpipe step
+	// sets it, in the grandchild's environment.
+	EnvHolder = "FAKESSH_HOLDER"
 )
 
 // Exit statuses the fake uses for its own failures. They are distinct from
@@ -82,6 +93,9 @@ const GateTimeout = 30 * time.Second
 // Run is the fake ssh. args excludes the program name. It returns the exit
 // status instead of exiting so it can also be driven in-process.
 func Run(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	if target := getenv(EnvHolder); target != "" {
+		return runHolder(target, State{Dir: getenv(EnvState)})
+	}
 	target, err := parseTarget(args)
 	if err != nil {
 		fmt.Fprintf(stderr, "fakessh: %v\n", err)
@@ -122,6 +136,7 @@ func Run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	script := attempts[min(attempt, len(attempts))-1]
 	r := &runner{
 		state: state, target: target, attempt: attempt, sigs: sigs,
+		rawStdout: stdout, rawStderr: stderr,
 		stdout: bufio.NewWriterSize(stdout, 64<<10),
 		stderr: bufio.NewWriterSize(stderr, 64<<10),
 	}
@@ -155,6 +170,9 @@ type runner struct {
 	sigs    chan os.Signal
 	stdout  *bufio.Writer
 	stderr  *bufio.Writer
+	// rawStdout and rawStderr are the writers under stdout and stderr, kept
+	// so closeoutput can close them.
+	rawStdout, rawStderr io.Writer
 }
 
 func (r *runner) flush() {
@@ -211,6 +229,21 @@ func (r *runner) step(s Step) (code int, exit bool) {
 	case "gate":
 		r.flush()
 		return r.gate()
+	case "die":
+		r.flush()
+		sig := syscall.Signal(s.Signal)
+		signal.Reset(sig)
+		_ = syscall.Kill(os.Getpid(), sig)
+		time.Sleep(GateTimeout) // the signal is already on its way
+		return ExitFakeError, true
+	case "holdpipe":
+		r.flush()
+		if err := r.holdPipe(); err != nil {
+			fmt.Fprintf(r.stderr, "fakessh: holdpipe: %v\n", err)
+			return ExitFakeError, true
+		}
+	case "closeoutput":
+		r.closeOutput()
 	case "exit":
 		return s.Code, true
 	default:
@@ -218,6 +251,58 @@ func (r *runner) step(s Step) (code int, exit bool) {
 		return ExitFakeError, true
 	}
 	return 0, false
+}
+
+// holdPipe starts the grandchild that keeps stdout and stderr open. It is not
+// waited for: when the fake exits it is reparented, as a leaked ssh helper
+// would be.
+func (r *runner) holdPipe() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(exe)
+	cmd.Env = append(os.Environ(), EnvHolder+"="+r.target)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	pid := cmd.Process.Pid
+	if err := r.state.recordHolder(r.target, r.attempt, pid); err != nil {
+		_ = cmd.Process.Kill()
+		return err
+	}
+	return cmd.Process.Release()
+}
+
+// runHolder is the pipe-holding grandchild: it does nothing until its release
+// file appears, or GateTimeout passes so it can never outlive a suite for
+// long.
+func runHolder(target string, state State) int {
+	deadline := time.After(GateTimeout)
+	tick := time.NewTicker(2 * time.Millisecond)
+	defer tick.Stop()
+	for !state.holderReleased(target) {
+		select {
+		case <-tick.C:
+		case <-deadline:
+			return ExitGateTimeout
+		}
+	}
+	return 0
+}
+
+// closeOutput flushes and closes stdout and stderr, and sends anything
+// written later to nowhere.
+func (r *runner) closeOutput() {
+	r.flush()
+	for _, w := range []io.Writer{r.rawStdout, r.rawStderr} {
+		if c, ok := w.(io.Closer); ok {
+			c.Close()
+		}
+	}
+	r.stdout = bufio.NewWriter(io.Discard)
+	r.stderr = bufio.NewWriter(io.Discard)
 }
 
 func (r *runner) stream(name string) *bufio.Writer {
