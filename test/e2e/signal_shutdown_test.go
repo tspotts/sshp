@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tspotts/sshp/internal/supervisor"
 	"github.com/tspotts/sshp/internal/testutil"
 	"github.com/tspotts/sshp/internal/testutil/fakessh"
 )
@@ -120,6 +121,11 @@ func TestSignalFirstSignalTerminatesRunningTargetsListsSkippedAndExitsFour(t *te
 	}
 }
 
+// forcedWithin is how long after a second signal sshp may take to exit: well
+// under the 3s grace a SIGTERM gets (so a pass is not the grace running out)
+// and under the 2s drain bound (so a pass is not that running out either).
+const forcedWithin = 1500 * time.Millisecond
+
 func TestSignalSecondSignalForceKillsAChildThatIgnoresSIGTERM(t *testing.T) {
 	env := testutil.NewEnv(t, fakesshBin, fakessh.Scenario{
 		"stubborn": {{fakessh.IgnoreSIGTERM(), fakessh.Stdout("up"), fakessh.Gate()}},
@@ -133,16 +139,48 @@ func TestSignalSecondSignalForceKillsAChildThatIgnoresSIGTERM(t *testing.T) {
 	testutil.WaitFor(t, testutil.DefaultDeadline, func() bool { return len(env.State.Signals("stubborn", 1)) == 1 }, "the child to receive SIGTERM")
 	// The child ignores SIGTERM, so without the second signal sshp would
 	// wait out the grace period (the in-process tests pin that down).
+	forced := time.Now()
 	l.signal(t, syscall.SIGINT)
 
 	if code := l.exitCode(t); code != 4 {
 		t.Errorf("exit %d, want 4", code)
+	}
+	if d := time.Since(forced); d > forcedWithin {
+		t.Errorf("sshp took %v to exit after the second signal, want at once (the grace is %v)", d, supervisor.KillGrace)
 	}
 	if got := strings.Count(l.stderr.String(), "received"); got != 1 {
 		t.Errorf("stderr %q: want one notice", l.stderr.String())
 	}
 	if !strings.HasSuffix(l.stderr.String(), "[sshp] skipped 1 target: later\n") {
 		t.Errorf("stderr %q", l.stderr.String())
+	}
+}
+
+func TestSignalSecondSignalDoesNotWaitOutAPipeHeldByAGrandchild(t *testing.T) {
+	// After SIGKILL ssh is gone at once, but a grandchild (a ControlMaster,
+	// say) still holds its output pipe. Normally a Slot waits up to the 2s
+	// WaitDelay for that; "exit 4 at once" does not.
+	env := testutil.NewEnv(t, fakesshBin, fakessh.Scenario{
+		"leaky": {{fakessh.IgnoreSIGTERM(), fakessh.Stdout("up"), fakessh.HoldPipe(), fakessh.Gate()}},
+	})
+	l := startLive(t, env, nil, "-x", env.FakeSSH, "-f", hostsFile(t, "leaky"), "run")
+	t.Cleanup(func() { env.ReleaseHolders("leaky") }) // after startLive, so before its process group check
+	env.WaitStarted("leaky")
+
+	l.signal(t, syscall.SIGINT)
+	l.waitStderr(t, "SIGINT received, terminating 1 running (signal again to force)\n")
+	testutil.WaitFor(t, testutil.DefaultDeadline, func() bool { return len(env.State.Signals("leaky", 1)) == 1 }, "the child to receive SIGTERM")
+	forced := time.Now()
+	l.signal(t, syscall.SIGINT)
+
+	if code := l.exitCode(t); code != 4 {
+		t.Errorf("exit %d, want 4; stderr %q", code, l.stderr.String())
+	}
+	if d := time.Since(forced); d > forcedWithin {
+		t.Errorf("sshp took %v to exit after the second signal, want at once (the drain bound is %v)", d, supervisor.DefaultWaitDelay)
+	}
+	if got := l.stdout.String(); got != "[leaky] up\n" {
+		t.Errorf("stdout %q", got)
 	}
 }
 
@@ -203,4 +241,46 @@ func TestSignalClosedStdoutEndsTheRunQuietlyWithExitFourAndNoChildrenLeft(t *tes
 		t.Errorf("c was started %d times", n)
 	}
 	// NewEnv's cleanup fails the test if any child outlived sshp.
+}
+
+func TestSignalSecondSignalEndsARunWhoseStdoutIsStalled(t *testing.T) {
+	// Nobody reads sshp's stdout, so the printer is parked in a write, its
+	// event buffer fills and everything behind it blocks. A first signal can
+	// only ask nicely; a second one must still get through and end the Run,
+	// well inside the 3s grace a SIGTERM gets. (The fake is blocked in its own
+	// write too, so it does not even act on SIGTERM.)
+	env := testutil.NewEnv(t, fakesshBin, fakessh.Scenario{
+		"a": {{fakessh.Generate("stdout", 200000, 0)}},
+	})
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close() // held open and never read
+	l := startLive(t, env, pw, "-x", env.FakeSSH, "-f", hostsFile(t, "a"), "run")
+	pw.Close()
+	testutil.WaitFor(t, testutil.DefaultDeadline, func() bool { return len(env.State.Pids()) == 1 }, "the child to start")
+	time.Sleep(500 * time.Millisecond) // let the pipes and the event buffer fill; there is nothing to poll for
+
+	// Keep signalling until sshp is gone: two signals can be coalesced by the
+	// OS, and the notice that would say the first was handled cannot be
+	// printed while stdout is stalled.
+	began := time.Now()
+	var waitErr error
+	exited := false
+	for !exited && time.Since(began) < supervisor.KillGrace {
+		l.signal(t, syscall.SIGINT)
+		select {
+		case waitErr = <-l.done:
+			exited = true
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if !exited {
+		t.Fatalf("sshp still running %v after the first SIGINT, longer than the %v kill grace", time.Since(began), supervisor.KillGrace)
+	}
+	l.done <- waitErr // for exitCode
+	if code := l.exitCode(t); code != 4 {
+		t.Errorf("exit %d, want 4; stderr %.200q", code, l.stderr.String())
+	}
 }

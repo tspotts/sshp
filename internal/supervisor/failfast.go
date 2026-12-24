@@ -42,6 +42,6 @@ func (s *Supervisor) reportSkipped(results []TargetResult, events chan<- output.
 		}
 	}
 	if len(labels) > 0 {
-		events <- output.Skipped(labels)
+		s.put(events, output.Skipped(labels))
 	}
 }

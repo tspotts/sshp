@@ -15,7 +15,9 @@ func shutdownSignals() []os.Signal {
 
 // handleShutdownSignals calls interrupt with the first shutdown signal
 // received and force for every one after it, from its own goroutine, until
-// the returned stop is called. As with the status signals, translating OS
+// the returned stop is called. Neither call may block on the printer (the
+// supervisor guarantees it): this goroutine is the only reader of the second
+// signal. As with the status signals, translating OS
 // signals into supervisor calls is main's job alone. Notify replaces Go's
 // default of dying on these signals, so this is installed before the Run
 // starts.

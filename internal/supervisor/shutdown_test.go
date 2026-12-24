@@ -407,3 +407,121 @@ func TestSignalChildThatClosedItsOutputDoesNotBlockShutdown(t *testing.T) {
 		})
 	}
 }
+
+// stalledWriter is a stdout nobody reads: Write blocks until release, and then
+// fails with err (nil: succeeds).
+type stalledWriter struct {
+	entered chan struct{}
+	gate    chan struct{}
+	once    sync.Once
+	err     error
+}
+
+func newStalledWriter(err error) *stalledWriter {
+	return &stalledWriter{entered: make(chan struct{}), gate: make(chan struct{}), err: err}
+}
+
+func (w *stalledWriter) Write(p []byte) (int, error) {
+	select {
+	case <-w.entered:
+	default:
+		w.once.Do(func() { close(w.entered) })
+	}
+	<-w.gate
+	if w.err != nil {
+		return 0, w.err
+	}
+	return len(p), nil
+}
+
+func (w *stalledWriter) release() {
+	select {
+	case <-w.gate:
+	default:
+		close(w.gate)
+	}
+}
+
+// stallPrinter starts the Run of a child that writes 200000 lines to a stdout
+// that is stalled, and returns once the printer is parked in its first write.
+// The pause that follows lets the child fill the 256-Event buffer and block
+// behind it; nothing observable says when that has happened.
+func stallPrinter(t *testing.T, w *stalledWriter, steps ...fakessh.Step) (*harness, *supervisor.Supervisor, func() (supervisor.Result, error)) {
+	t.Helper()
+	h := newHarness(t, fakessh.Scenario{"a": {append([]fakessh.Step{fakessh.Generate("stdout", 200000, 0)}, steps...)}}, 1, "a")
+	h.opts.Stdout = w
+	t.Cleanup(w.release)
+	s, wait := h.startSup(t)
+	select {
+	case <-w.entered:
+	case <-time.After(testutil.DefaultDeadline):
+		t.Fatal("the printer never wrote")
+	}
+	time.Sleep(300 * time.Millisecond)
+	return h, s, wait
+}
+
+// within fails the test unless f returns within d.
+func within(t *testing.T, d time.Duration, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	select {
+	case <-done:
+	case <-time.After(d):
+		t.Fatalf("%s did not return within %v", what, d)
+	}
+}
+
+func TestSignalInterruptDoesNotWaitForAStalledPrinterAndForceStillEndsTheRun(t *testing.T) {
+	w := newStalledWriter(nil)
+	_, s, wait := stallPrinter(t, w)
+
+	within(t, 2*time.Second, "Interrupt", func() { s.Interrupt(syscall.SIGINT) })
+	within(t, 2*time.Second, "Force", s.Force)
+
+	var res supervisor.Result
+	var err error
+	within(t, 2*time.Second, "Run after Force", func() { res, err = wait() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := supervisor.ExitCode(res, err); code != supervisor.ExitInterrupted {
+		t.Errorf("exit %d, want 4", code)
+	}
+}
+
+func TestSignalWriteErrorWhileAnInterruptIsQueuedBehindAStalledPrinterDoesNotDeadlock(t *testing.T) {
+	// The interleaving: a signal's Interrupt has its notice waiting for room
+	// in the full Event buffer; the printer's first write then fails with
+	// EPIPE, and OnWriteError calls Interrupt(SIGPIPE) from the printer
+	// goroutine. That call must not wait for the first one, or nothing would
+	// ever drain the buffer.
+	w := newStalledWriter(&os.PathError{Op: "write", Path: "|1", Err: syscall.EPIPE})
+	h := newHarness(t, fakessh.Scenario{"a": {{fakessh.Generate("stdout", 200000, 0), fakessh.Gate()}}}, 1, "a")
+	h.opts.Stdout = w
+	t.Cleanup(w.release)
+	var sup atomic.Pointer[supervisor.Supervisor]
+	h.opts.OnWriteError = func(err error) {
+		if errors.Is(err, syscall.EPIPE) {
+			sup.Load().Interrupt(syscall.SIGPIPE)
+		}
+	}
+	s, wait := h.startSup(t)
+	sup.Store(s)
+	<-w.entered
+	time.Sleep(300 * time.Millisecond) // see stallPrinter
+
+	within(t, 2*time.Second, "Interrupt", func() { s.Interrupt(syscall.SIGINT) })
+	w.release() // the write fails with EPIPE
+
+	var res supervisor.Result
+	var err error
+	within(t, 10*time.Second, "Run", func() { res, err = wait() })
+	if !errors.Is(err, syscall.EPIPE) {
+		t.Fatalf("Run returned %v, want the EPIPE", err)
+	}
+	if code := supervisor.ExitCode(res, err); code != supervisor.ExitInterrupted {
+		t.Errorf("exit %d, want 4", code)
+	}
+}

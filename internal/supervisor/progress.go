@@ -150,7 +150,7 @@ func (s *Supervisor) Status() {
 	s.emit.Lock()
 	defer s.emit.Unlock()
 	if s.events != nil {
-		s.events <- e
+		s.put(s.events, e)
 	}
 }
 

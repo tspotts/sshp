@@ -103,6 +103,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/tspotts/sshp/internal/clock"
@@ -181,6 +182,13 @@ type Options struct {
 	// Rand is the source of randomness; nil means math/rand/v2's global one.
 	Rand Rand
 }
+
+// ForceDrain is how long, after Force, the Run still waits for a SIGKILLed
+// child's output to drain and for the printer to finish what it has. The
+// second signal means "exit at once", so a leaked pipe holder or a printer
+// parked in a write to a stalled stdout must not hold the Run up for the full
+// WaitDelay (or for ever); this bounds both.
+const ForceDrain = 250 * time.Millisecond
 
 // DefaultWaitDelay is cmd.WaitDelay for every child: the time a Slot waits,
 // after ssh exited, for its output to reach end of file.
@@ -305,7 +313,7 @@ func (s *Supervisor) Run() (Result, error) {
 	s.emit.Lock()
 	s.events, s.ran = events, true
 	for _, e := range s.early {
-		events <- e // a signal that came before the Run: at most a notice
+		events <- e // a signal that came before the Run: at most a notice, and the buffer is empty
 	}
 	s.early = nil
 	s.emit.Unlock()
@@ -333,14 +341,14 @@ func (s *Supervisor) Run() (Result, error) {
 				}
 				t := s.opts.Targets[i]
 				// Start and Done bracket a Target's Events for join mode.
-				events <- output.Start(i, t.Label)
+				s.put(events, output.Start(i, t.Label))
 				results[i] = s.runTarget(i, t, events)
 				if s.opts.FailFast && results[i].Failed() {
 					s.closeQueue()
 				}
 				if !results[i].Interrupted {
 					// A Target that shutdown terminated is not finished.
-					events <- output.Done(i, t.Label)
+					s.put(events, output.Done(i, t.Label))
 				}
 			}
 		}()
@@ -351,7 +359,7 @@ func (s *Supervisor) Run() (Result, error) {
 	s.events = nil
 	s.emit.Unlock()
 	close(events)
-	err := <-printed
+	err := s.awaitPrinter(printed)
 
 	res := Result{Targets: results, PeakRunning: int(s.peak.Load()), Interrupted: s.interrupted.Load()}
 	for _, r := range results {
@@ -403,13 +411,13 @@ func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.E
 	id := s.track.start(t.Label, began)
 	r := s.runAttempt(a, events)
 	for a.Number <= s.opts.Retries && retryable(r) && !s.stopping() {
-		events <- output.Message(t.Label, retryNotice(a.Number, s.opts.Retries, r)).ForTarget(index)
+		s.put(events, output.Message(t.Label, retryNotice(a.Number, s.opts.Retries, r)).ForTarget(index))
 		if !s.waitRetry(backoff(s.opts.RetryDelay, a.Number, s.rand)) {
 			break
 		}
 		a.Number++
 		s.track.attempt(id, a.Number)
-		events <- output.AttemptStart(index, t.Label, a.Number)
+		s.put(events, output.AttemptStart(index, t.Label, a.Number))
 		r = s.runAttempt(a, events)
 	}
 	if r.pid != 0 && r.err == nil {
@@ -417,7 +425,7 @@ func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.E
 		// Elapsed spans the Target's whole life, so with retries it
 		// includes the delays between Attempts. It is measured on the injected
 		// clock.
-		events <- output.Exit(t.Label, r.pid, r.exitCode, s.clock.Now().Sub(began), a.Number).ForTarget(a.Index)
+		s.put(events, output.Exit(t.Label, r.pid, r.exitCode, s.clock.Now().Sub(began), a.Number).ForTarget(a.Index))
 	}
 	res := TargetResult{Started: true, Attempts: a.Number, ExitCode: r.exitCode, Err: r.err, TimedOut: r.timedOut, Interrupted: r.interrupted}
 	s.track.finish(id, res.Failed(), res.Interrupted)
@@ -429,8 +437,9 @@ func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.E
 func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptResult {
 	cmd := exec.Command(s.program, Argv(s.opts, a.Target.Dest)...)
 	cmd.Env = s.opts.Env // Stdin is left nil: /dev/null
-	stdout := &lineWriter{label: a.Target.Label, target: a.Index, stream: output.Stdout, events: events}
-	stderr := &lineWriter{label: a.Target.Label, target: a.Index, stream: output.Stderr, events: events}
+	send := func(e output.Event) { s.put(events, e) }
+	stdout := &lineWriter{label: a.Target.Label, target: a.Index, stream: output.Stdout, send: send}
+	stderr := &lineWriter{label: a.Target.Label, target: a.Index, stream: output.Stderr, send: send}
 	if s.opts.Output.Join != nil {
 		// Join mode wants one stream per Target in the order the child wrote
 		// it. os/exec gives both of a child's streams one pipe, and one
@@ -445,11 +454,11 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 	s.children.Add(1)
 	defer s.children.Add(-1)
 	if err := cmd.Start(); err != nil {
-		events <- output.Message(a.Target.Label, fmt.Sprintf("failed to start %s: %v", s.opts.Program, err)).ForTarget(a.Index)
+		s.put(events, output.Message(a.Target.Label, fmt.Sprintf("failed to start %s: %v", s.opts.Program, err)).ForTarget(a.Index))
 		return attemptResult{exitCode: -1, err: err}
 	}
 	pid := cmd.Process.Pid
-	events <- output.Debug(fmt.Sprintf("%d %s spawned", pid, a.Target.Dest))
+	s.put(events, output.Debug(fmt.Sprintf("%d %s spawned", pid, a.Target.Dest)))
 
 	// Wait in the background so the deadline can be selected against it. exited
 	// is closed once the process is gone and its output drained; err is
@@ -458,7 +467,7 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 	exited := make(chan struct{})
 	go func() { err = cmd.Wait(); close(exited) }()
 
-	timedOut := false
+	timedOut, abandoned := false, false
 	var deadline <-chan time.Time
 	if s.opts.Timeout > 0 {
 		t := s.clock.NewTimer(s.opts.Timeout)
@@ -472,18 +481,25 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 		case <-exited: // it finished as the deadline passed: not a timeout
 		default:
 			timedOut = true
-			events <- output.Message(a.Target.Label, "timed out after "+shortDuration(s.opts.Timeout))
-			s.terminate(cmd.Process, exited)
+			s.put(events, output.Message(a.Target.Label, "timed out after "+shortDuration(s.opts.Timeout)))
+			abandoned = s.terminate(cmd.Process, exited)
 		}
 	case <-s.stop:
-		s.terminate(cmd.Process, exited) // shutdown: see shutdown.go
+		abandoned = s.terminate(cmd.Process, exited) // shutdown: see shutdown.go
 	}
 	stdout.close()
 	stderr.close()
 	if !stdout.drained() || !stderr.drained() {
-		events <- output.Message(a.Target.Label, abandonedMessage(s.waitDelay()))
+		s.put(events, output.Message(a.Target.Label, abandonedMessage(s.waitDelay())))
 	}
-	res := waitOutcome(cmd, err)
+	var res attemptResult
+	if abandoned {
+		// Force gave up waiting for cmd.Wait, which is still draining in its
+		// goroutine and owns err: the child was SIGKILLed.
+		res = attemptResult{exitCode: 128 + int(syscall.SIGKILL)}
+	} else {
+		res = waitOutcome(cmd, err)
+	}
 	res.pid, res.timedOut = pid, timedOut
 	res.interrupted = !timedOut && res.exitCode != 0 && s.stopping()
 	return res

@@ -23,10 +23,18 @@ import (
 // (ADR 0002), so only each child's pid is signalled.
 //
 // Force closes the force channel that every escalation selects on, which
-// turns each pending grace period into an immediate SIGKILL. It does not skip
-// the reaping: sshp waits for the killed children to exit and for their output
-// to drain, which after SIGKILL is immediate unless a leaked pipe holder keeps
-// a pipe open, when WaitDelay (2s) bounds it as everywhere else.
+// turns each pending grace period into an immediate SIGKILL. The second signal
+// means "exit at once, no further drain", so after Force nothing waits for the
+// printer or for a pipe holder any longer than ForceDrain (250ms): output
+// Events that do not fit the printer's buffer are dropped instead of
+// waited for (put), a killed child whose output is still held open by a
+// grandchild is abandoned after ForceDrain (terminate) and Run stops waiting
+// for a printer that is stuck in a write after the same time (awaitPrinter).
+//
+// Neither signal ever waits for the printer. A stalled stdout fills the
+// 256-Event buffer and blocks everything that sends into it, so Interrupt
+// hands its notice over in a goroutine; otherwise main's signal goroutine
+// would block in the first signal and never read the second.
 //
 // Unspecified choices made here:
 //
@@ -98,7 +106,14 @@ func (s *Supervisor) Force() {
 
 // begin starts the shutdown, once. notice, if not nil, makes the Interrupted
 // Event: it is given the number of children running and returns the text of
-// the notice, which may be empty.
+// the notice, which may be empty (then nothing is sent).
+//
+// begin never waits for the printer. The notice is handed over by its own
+// goroutine, because when the printer is stalled the Event buffer is full and
+// the send blocks, and begin runs on main's signal goroutine (which must go
+// on to read a second signal) and, for SIGPIPE, on the printer's own. It
+// also does not hold shutdown while sending, so a second caller (the
+// printer's write error) is never made to wait for a blocked first one.
 func (s *Supervisor) begin(notice func(running int) string) {
 	s.shutdown.Do(func() {
 		running := int(s.children.Load())
@@ -106,7 +121,9 @@ func (s *Supervisor) begin(notice func(running int) string) {
 		s.closeQueue()
 		s.halt()
 		if notice != nil {
-			s.send(output.Interrupted(notice(running)))
+			if text := notice(running); text != "" {
+				go s.send(output.Interrupted(text))
+			}
 		}
 	})
 }
@@ -123,28 +140,79 @@ func (s *Supervisor) stopping() bool {
 
 // send hands an Event to the printer, or keeps it for when Run starts the
 // printer if that has not happened yet. After Run has finished it is dropped.
+// Like put, it gives up on a full buffer once Force has been called.
 func (s *Supervisor) send(e output.Event) {
 	s.emit.Lock()
 	defer s.emit.Unlock()
 	switch {
 	case s.events != nil:
-		s.events <- e
+		s.put(s.events, e)
 	case !s.ran:
 		s.early = append(s.early, e)
 	}
 }
 
+// put hands an Event to the printer's channel. A full buffer blocks the
+// caller, which is the back-pressure that keeps a slow stdout from making the
+// Run buffer without limit, until Force is called: then nobody may wait for
+// the printer any more, and an Event that does not fit is dropped.
+func (s *Supervisor) put(events chan<- output.Event, e output.Event) {
+	select {
+	case events <- e:
+		return
+	default:
+	}
+	select {
+	case events <- e:
+	case <-s.force:
+	}
+}
+
+// awaitPrinter waits for the printer goroutine to finish and returns its
+// error. After Force it waits ForceDrain at most: a printer parked in a write
+// to a stalled stdout cannot be interrupted, so it is abandoned, which is
+// fine because the process is about to exit.
+func (s *Supervisor) awaitPrinter(printed <-chan error) error {
+	select {
+	case err := <-printed:
+		return err
+	case <-s.force:
+	}
+	t := s.clock.NewTimer(ForceDrain)
+	defer t.Stop()
+	select {
+	case err := <-printed:
+		return err
+	case <-t.C():
+		return nil
+	}
+}
+
 // terminate stops a child that has not exited yet: SIGTERM, then SIGKILL after
 // KillGrace or at once on Force (see escalate). It returns when the child has
-// exited and the escalation is over.
-func (s *Supervisor) terminate(p signaler, exited <-chan struct{}) {
+// exited and the escalation is over, with one exception: once Force has been
+// called it waits ForceDrain at most for the child to exit and its output to
+// drain, and reports abandoned if that was not enough (a leaked pipe holder).
+// The caller then must not look at what cmd.Wait is still working on.
+func (s *Supervisor) terminate(p signaler, exited <-chan struct{}) (abandoned bool) {
 	select {
 	case <-exited: // it finished first: nothing to stop
-		return
+		return false
 	default:
 	}
 	escalated := make(chan struct{})
 	go func() { defer close(escalated); escalate(s.clock, p, exited, s.force) }()
-	<-exited
+	select {
+	case <-exited:
+	case <-s.force:
+		t := s.clock.NewTimer(ForceDrain)
+		defer t.Stop()
+		select {
+		case <-exited:
+		case <-t.C():
+			abandoned = true
+		}
+	}
 	<-escalated
+	return abandoned
 }

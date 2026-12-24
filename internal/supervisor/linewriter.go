@@ -17,7 +17,7 @@ type lineWriter struct {
 	label  string
 	target int // index of the Target, for output.Event.Target
 	stream output.Stream
-	events chan<- output.Event
+	send   func(output.Event) // hands an Event to the printer; see Supervisor.put
 
 	mu     sync.Mutex
 	buf    []byte // the incomplete line so far
@@ -94,5 +94,5 @@ func (w *lineWriter) close() {
 // emit sends one line. The caller holds w.mu, which also orders emits with
 // close.
 func (w *lineWriter) emit(line []byte) {
-	w.events <- output.Line(w.label, w.stream, string(line)).ForTarget(w.target)
+	w.send(output.Line(w.label, w.stream, string(line)).ForTarget(w.target))
 }
