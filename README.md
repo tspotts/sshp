@@ -40,7 +40,7 @@ There are three output modes. Line mode (the default) prefixes every line with t
 | 0 | every Target succeeded (also `-n`, `-h` and `-v`) |
 | 1 | a Target failed: non-zero exit, killed by a signal (shown as 128 plus the signal number), timed out, or could not be started |
 | 2 | usage error |
-| 3 | internal error: `ssh` not found, a failed write to the output other than a closed pipe, failing to create a child's pipes |
+| 3 | internal error: `ssh` not found, a failed write to the output other than a closed pipe, failing to create a child's pipes (also reported per Target as `failed to start ...: creating pipes: ...`) |
 | 4 | the Run was interrupted |
 
 When more than one applies, 3 wins over 4, and 4 wins over 1. Skipped Targets are listed but are not failures.
@@ -70,7 +70,7 @@ The deliberate departures from sshp v1.1.5, and the additions. Anything not list
 ### Signals
 
 - A signal that was already ignored when sshp started stays ignored, for example the SIGINT of a background job (`sshp ... &`) or the SIGHUP under `nohup`; use SIGTERM there.
-- The first SIGINT, SIGTERM or SIGHUP stops starting Targets, cancels pending retry delays, sends SIGTERM to every running `ssh`, prints what they still write, lists the Skipped Targets, and exits 4. sshp says so on stderr (`SIGINT received, terminating N running (signal again to force)`). Child exits after that point are reported as interrupted, not as failures or retries. An `ssh` still running 3s after SIGTERM is sent SIGKILL.
+- The first SIGINT, SIGTERM or SIGHUP stops starting Targets, cancels pending retry delays, sends SIGTERM to every running `ssh`, prints what they still write, lists the Skipped Targets, and exits 4. sshp says so on stderr (`SIGINT received, terminating N running (signal again to force)`, N being the `ssh` processes still running, not ones that have exited and are only finishing their output). Child exits after that point are reported as interrupted, not as failures or retries. An `ssh` still running 3s after SIGTERM is sent SIGKILL.
 - A second signal sends SIGKILL to everything left at once, without further draining, and exits 4.
 - In join mode an interrupted Run prints `interrupted: M of N finished`, the finished groups, then separate lists of Targets that were still running and Targets that were skipped.
 - A closed stdout (`sshp ... | head -1`) takes the same path as the first signal, silently, and exits 4.

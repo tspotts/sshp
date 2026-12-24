@@ -45,8 +45,9 @@ import (
 //   - The notice is "<NAME> received, terminating N running (signal again to
 //     force)", on stderr as an sshp line ("[sshp] ..."), in every Output mode.
 //     NAME is SIGINT, SIGTERM or SIGHUP, else the os.Signal's own String. N is
-//     the number of ssh children alive when the signal was handled, the ones
-//     that will be sent SIGTERM; a Target that is in a retry delay has none.
+//     the number of ssh children still running when the signal was handled,
+//     the ones that will be sent SIGTERM; a Target that is in a retry delay has
+//     none, and neither has one whose ssh has exited and only drains its pipes.
 //   - SIGPIPE stands for a closed stdout: Interrupt(syscall.SIGPIPE) is the
 //     same shutdown, with no notice (and no Event at all, so it is safe to call
 //     from the printer's own goroutine, which is where OnWriteError runs).
@@ -273,7 +274,11 @@ func (s *Supervisor) awaitPrinter(printed <-chan error) error {
 	case err := <-printed:
 		return err
 	case <-t.C():
-		return nil
+		// Abandoned. A write error the printer had already met still counts:
+		// it happened, and it is what the exit status (3, not 4) is for.
+		s.printMu.Lock()
+		defer s.printMu.Unlock()
+		return s.printErr
 	}
 }
 

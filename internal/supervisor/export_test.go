@@ -51,3 +51,10 @@ func (s *Supervisor) DrainGaveUp(forced bool) bool {
 	}
 	return s.drain(make(chan struct{}), 1, &stallMeter{}, []*os.File{r})
 }
+
+// SetAfterDeadline sets a func that every Attempt's monitor calls after it has
+// seen its deadline and before it chooses between a timeout and a shutdown.
+func (s *Supervisor) SetAfterDeadline(f func()) { s.afterDeadline = f }
+
+// Children is the number of ssh children started and not yet reaped.
+func (s *Supervisor) Children() int64 { return s.children.Load() }
