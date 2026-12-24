@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"io"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/tspotts/sshp/internal/output"
@@ -28,12 +27,10 @@ type lineWriter struct {
 	// it holds a capped prefix and a hash, never the line.
 	chunk int
 
-	// blocked is the time spent inside send, and blockedSince the unix
-	// nanoseconds at which the send in progress began (0: none). A reader of
-	// these needs no lock, so drain can ask while a Write waits for the
-	// printer.
-	blocked      atomic.Int64
-	blockedSince atomic.Int64
+	// stalls, when set, is told while send is blocked on the printer; the
+	// Attempt's writers share one, so drain can ask how long the printer has
+	// held up their output (see stallMeter).
+	stalls *stallMeter
 
 	mu     sync.Mutex
 	buf    []byte // the incomplete line so far
@@ -131,28 +128,57 @@ func (w *lineWriter) emitPiece(piece []byte) {
 	w.emit(piece, true)
 }
 
-// deliver hands e to the printer, timing how long that takes: a printer that
-// is slow or paused blocks it, and drain does not count that time against the
-// pipe.
+// deliver hands e to the printer, telling the stall meter while it is
+// blocked: a printer that is slow or paused blocks it, and drain does not
+// count that time against the pipe.
 func (w *lineWriter) deliver(e output.Event) {
-	start := time.Now()
-	w.blockedSince.Store(start.UnixNano())
+	if w.stalls != nil {
+		w.stalls.begin()
+		defer w.stalls.end()
+	}
 	w.send(e)
-	w.blocked.Add(int64(time.Since(start)))
-	w.blockedSince.Store(0)
 }
 
-// blockedTime is the total time this writer has spent delivering Events,
-// including a delivery still in progress. It can lag the truth
-// but never overshoots, and so never decreases between calls.
-func (w *lineWriter) blockedTime(now time.Time) time.Duration {
-	// The total first, then the start of the delivery in progress: one that
-	// ends between the reads is missed by this call and counted by the next,
-	// never counted twice, so the figure never overshoots.
-	total := time.Duration(w.blocked.Load())
-	since := w.blockedSince.Load()
-	if since != 0 {
-		total += now.Sub(time.Unix(0, since))
+// stallMeter measures how long deliveries to the printer have been blocked,
+// as the union of the intervals in which at least one of an Attempt's copies
+// was waiting: stdout and stderr stalled together on one slow reader are one
+// stall, not two. Its mutex is held only for the bookkeeping, never across
+// the send, and the start is a time.Time so the monotonic clock measures it.
+type stallMeter struct {
+	mu     sync.Mutex
+	active int           // deliveries in flight
+	since  time.Time     // when active went from 0 to 1
+	total  time.Duration // stalls already over
+}
+
+func (m *stallMeter) begin() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.active == 0 {
+		m.since = time.Now()
 	}
-	return total
+	m.active++
+}
+
+func (m *stallMeter) end() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.active--
+	if m.active == 0 {
+		m.total += time.Since(m.since)
+	}
+}
+
+// elapsed is the total stalled time up to now, including a stall in progress.
+// The total and the stall in progress are read under one lock, so a delivery
+// that finishes is counted once, whichever side of the read it falls on.
+func (m *stallMeter) elapsed(now time.Time) time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d := m.total
+	if m.active > 0 {
+		// now may have been taken before the stall began; never go backwards.
+		d += max(now.Sub(m.since), 0)
+	}
+	return d
 }

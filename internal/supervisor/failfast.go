@@ -4,7 +4,9 @@ import "github.com/tspotts/sshp/internal/output"
 
 // --fail-fast and Skipped Targets.
 //
-// Fail-fast closes the queue (closeQueue) once a Target has failed for good:
+// Fail-fast closes the queue (closeQueue) once a Target has failed for good,
+// in the same step that records the failure (tracker.finish), so no Slot can
+// take another Target after the failure is visible:
 // no new Target is handed to a Slot, every Target already running or
 // between retries carries on to its end, and the Run exits 1 because of the
 // failure that closed the queue. Fail-fast never calls halt: halt cancels

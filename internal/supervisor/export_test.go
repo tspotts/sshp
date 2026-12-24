@@ -31,9 +31,8 @@ func (s *Supervisor) DrainAfterBlocked(prior time.Duration) time.Duration {
 		panic(err)
 	}
 	defer w.Close() // the "pipe holder": the write end stays open throughout
-	lw := &lineWriter{}
-	lw.blocked.Store(int64(prior))
+	m := &stallMeter{total: prior}
 	start := time.Now()
-	s.drain(make(chan struct{}), []*lineWriter{lw}, []*os.File{r})
+	s.drain(make(chan struct{}), 1, m, []*os.File{r})
 	return time.Since(start)
 }

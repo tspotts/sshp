@@ -3,6 +3,7 @@ package supervisor
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tspotts/sshp/internal/output"
 )
@@ -62,5 +63,39 @@ func TestLineWriterCloseTwiceEmitsTheFinalLineOnce(t *testing.T) {
 	w.close()
 	if len(*got) != n {
 		t.Errorf("second close sent %d more events: %+v", len(*got)-n, (*got)[n:])
+	}
+}
+
+func TestStallMeterCountsOverlappingStallsOnce(t *testing.T) {
+	// stdout and stderr both blocked on one slow reader for d: that is d of
+	// stall, not 2d, which would keep a Slot waiting twice as long as needed.
+	var m stallMeter
+	start := time.Now()
+	m.begin()
+	m.begin()
+	time.Sleep(100 * time.Millisecond)
+	m.end()
+	m.end()
+	wall := time.Since(start)
+	if got := m.elapsed(time.Now()); got > wall {
+		t.Errorf("stalled %v over %v of wall time: overlapping stalls were counted twice", got, wall)
+	}
+}
+
+func TestStallMeterIncludesAStallInProgressAndNeverCountsOneTwice(t *testing.T) {
+	var m stallMeter
+	m.begin()
+	time.Sleep(20 * time.Millisecond)
+	during := m.elapsed(time.Now())
+	if during < 20*time.Millisecond {
+		t.Errorf("elapsed during a stall = %v, want at least 20ms", during)
+	}
+	m.end()
+	after := m.elapsed(time.Now())
+	if after < during {
+		t.Errorf("elapsed went from %v to %v when the stall ended", during, after)
+	}
+	if again := m.elapsed(time.Now()); again != after {
+		t.Errorf("elapsed changed with no stall running: %v then %v", after, again)
 	}
 }

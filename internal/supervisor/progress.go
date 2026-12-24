@@ -103,9 +103,16 @@ func (tr *tracker) skipTaken() {
 
 // finish records that a Target has ended, and how: failed, interrupted by a
 // shutdown, or neither.
-func (tr *tracker) finish(id int, failed, interrupted bool) {
+//
+// closeQueue closes the queue in the same step (fail-fast): a Slot that sees
+// the failure in a snapshot, or takes the next Target, must never see the
+// failure with the queue still open.
+func (tr *tracker) finish(id int, failed, interrupted, closeQueue bool) {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
+	if closeQueue {
+		tr.closed = true
+	}
 	for i, r := range tr.running {
 		if r.id == id {
 			tr.running = append(tr.running[:i], tr.running[i+1:]...)

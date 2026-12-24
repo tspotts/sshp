@@ -374,9 +374,6 @@ func (s *Supervisor) Run() (Result, error) {
 				// Start and Done bracket a Target's Events for join mode.
 				s.put(events, output.Start(i, t.Label))
 				results[i] = s.runTarget(i, t, events)
-				if s.opts.FailFast && results[i].Failed() {
-					s.closeQueue()
-				}
 				if !results[i].Interrupted {
 					// A Target that shutdown terminated is not finished.
 					s.put(events, output.Done(i, t.Label))
@@ -486,7 +483,7 @@ func (s *Supervisor) runTarget(index int, t hosts.Target, events chan<- output.E
 		s.fail(r.fatal)
 	}
 	res := TargetResult{Started: true, Attempts: a.Number, ExitCode: r.exitCode, Err: r.err, TimedOut: r.timedOut, Interrupted: r.interrupted}
-	s.track.finish(id, res.Failed(), res.Interrupted)
+	s.track.finish(id, res.Failed(), res.Interrupted, s.opts.FailFast && res.Failed())
 	return res
 }
 
@@ -496,8 +493,9 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 	cmd := exec.Command(s.program, Argv(s.opts, a.Target.Arg)...)
 	cmd.Env = s.opts.Env // Stdin is left nil: /dev/null
 	send := func(e output.Event) { s.put(events, e) }
-	stdout := &lineWriter{label: a.Target.Label, target: a.Index, stream: output.Stdout, send: send}
-	stderr := &lineWriter{label: a.Target.Label, target: a.Index, stream: output.Stderr, send: send}
+	stalls := &stallMeter{}
+	stdout := &lineWriter{label: a.Target.Label, target: a.Index, stream: output.Stdout, send: send, stalls: stalls}
+	stderr := &lineWriter{label: a.Target.Label, target: a.Index, stream: output.Stderr, send: send, stalls: stalls}
 	if s.opts.Output.Silent {
 		stdout.discard, stderr.discard = true, true
 	}
@@ -610,11 +608,7 @@ func (s *Supervisor) runAttempt(a Attempt, events chan<- output.Event) attemptRe
 	// Drain: ssh is gone (or abandoned); give the copies WaitDelay to reach end
 	// of file, or until Force, then close the pipes to cut off a holder.
 	if !abandoned {
-		writers := make([]*lineWriter, len(copies))
-		for i, c := range copies {
-			writers[i] = c.w
-		}
-		s.drain(copied, writers, readers)
+		s.drain(copied, len(copies), stalls, readers)
 	} else {
 		closeFiles(readers)
 	}
@@ -644,38 +638,31 @@ func (s *Supervisor) startFailed(a Attempt, events chan<- output.Event, err erro
 	return attemptResult{exitCode: -1, err: err}
 }
 
-// drain waits for the copies of writers to finish, at most waitDelay and not
+// drain waits for copies to finish, at most waitDelay and not
 // past Force, and then closes the read ends, which ends any copy still blocked
 // because a process the child left behind holds the write end open.
 //
 // The time a copy spends handing Events to the printer is not counted: it is
 // waiting for a slow or paused reader of sshp's output, not for the pipe, and
 // closing the pipe then would throw away output ssh had already written. Each
-// time the timer fires it is re-armed for the delivery time that has passed
-// since the last look, until a whole interval goes by with none. Only Force
+// time the timer fires it is re-armed for the stalled time that has passed
+// since the last look, until a whole interval goes by with none. Stalls of
+// stdout and stderr that overlap count once (see stallMeter). Only Force
 // ends the wait for a printer that never unblocks, which is the point: output
 // is not dropped because the reader is slow.
-func (s *Supervisor) drain(copied <-chan struct{}, writers []*lineWriter, readers []*os.File) {
+func (s *Supervisor) drain(copied <-chan struct{}, copies int, stalls *stallMeter, readers []*os.File) {
 	t := time.NewTimer(s.waitDelay())
 	defer t.Stop()
-	blocked := func() time.Duration {
-		now := time.Now()
-		var total time.Duration
-		for _, w := range writers {
-			total += w.blockedTime(now)
-		}
-		return total
-	}
-	// The counters run from the start of the Attempt; only delivery time from
-	// here on belongs to this wait. Delivery time already past (a printer that
+	// The meter runs from the start of the Attempt; only stalled time from
+	// here on belongs to this wait. A stall already past (a printer that
 	// stalled while ssh ran) must not buy a pipe holder more time.
-	counted := blocked() // delivery time already given back
-	for left := len(writers); left > 0; {
+	counted := stalls.elapsed(time.Now()) // stalled time already given back
+	for left := copies; left > 0; {
 		select {
 		case <-copied:
 			left--
 		case <-t.C:
-			if total := blocked(); total > counted {
+			if total := stalls.elapsed(time.Now()); total > counted {
 				t.Reset(total - counted)
 				counted = total
 				continue
