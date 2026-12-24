@@ -45,6 +45,7 @@ func checkStatusReportOn(t *testing.T, sig syscall.Signal) {
 	cmd := exec.Command(sshpBin, "-x", env.FakeSSH, "-m", "2", "-f", hostsFile(t, "a", "b", "c"), "run")
 	cmd.Env = env.Environ()
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	guardProcessGroup(t, cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

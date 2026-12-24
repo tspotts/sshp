@@ -43,6 +43,29 @@ func TestMain(m *testing.M) {
 	code = m.Run()
 }
 
+// guardProcessGroup puts cmd in a process group of its own and, when the test
+// ends, fails the test and kills the group if any process in it is still
+// alive. It catches what the Env's leak check cannot see: sshp itself, and
+// children that are not fakessh (the real ssh). Call it before cmd.Start and
+// before registering any cleanup that kills or waits for cmd, so that those
+// run first.
+func guardProcessGroup(t testing.TB, cmd *exec.Cmd) {
+	t.Helper()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	t.Cleanup(func() {
+		if cmd.Process == nil {
+			return // never started
+		}
+		pgid := cmd.Process.Pid
+		gone := func() bool { return syscall.Kill(-pgid, 0) != nil }
+		if testutil.PollUntil(2*time.Second, gone) {
+			return
+		}
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		t.Errorf("a process of sshp's process group %d is still running at the end of the test", pgid)
+	})
+}
+
 // proc is a running sshp.
 type proc struct {
 	cmd    *exec.Cmd
@@ -65,6 +88,7 @@ func startWithEnviron(t *testing.T, environ []string, stdin string, args ...stri
 	p.cmd.Env = environ
 	p.cmd.Stdin = strings.NewReader(stdin)
 	p.cmd.Stdout, p.cmd.Stderr = &p.stdout, &p.stderr
+	guardProcessGroup(t, p.cmd)
 	if err := p.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -213,6 +237,7 @@ func TestLineModeFlushesPerLineWhenStdoutIsAPipe(t *testing.T) {
 	})
 	cmd := exec.Command(sshpBin, "-x", env.FakeSSH, "-f", hostsFile(t, "h"), "cmd")
 	cmd.Env = env.Environ()
+	guardProcessGroup(t, cmd)
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -305,6 +330,9 @@ func TestConcurrencyLeakedPipeHolderCannotWedgeTheRun(t *testing.T) {
 	})
 	began := time.Now()
 	p := start(t, env, "", "-x", env.FakeSSH, "-m", "1", "-f", hostsFile(t, "leaky", "next"), "cmd")
+	// The grandchild is meant to outlive the Run (it is what abandons the
+	// pipe); let it go when the test is over, before the process group check.
+	t.Cleanup(func() { env.ReleaseHolders("leaky") })
 	if code := p.wait(t); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, p.stderr.String())
 	}
@@ -371,5 +399,39 @@ func TestInvalidTimeoutIsAUsageError(t *testing.T) {
 	}
 	if env.State.Attempts("h") != 0 {
 		t.Error("an Attempt started")
+	}
+}
+
+// The exit status is the same in all three output modes: 0 when every Target
+// succeeded, 1 when any failed or was killed by a signal, and the exit line
+// of a killed Target shows 128+signal (upstream's issue 19).
+func TestExitStatusInEveryOutputMode(t *testing.T) {
+	for _, mode := range []struct{ name, flag string }{{"line", ""}, {"group", "-g"}, {"join", "-j"}} {
+		for _, tc := range []struct {
+			name     string
+			steps    []fakessh.Step
+			wantExit int
+			wantLine string
+		}{
+			{"success", []fakessh.Step{fakessh.Stdout("ok")}, 0, "exited: 0 ("},
+			{"non-zero exit", []fakessh.Step{fakessh.Stdout("ok"), fakessh.Exit(7)}, 1, "exited: 7 ("},
+			{"killed by SIGTERM", []fakessh.Step{fakessh.DieBySignal(syscall.SIGTERM)}, 1, "exited: 143 ("},
+			{"killed by SIGKILL", []fakessh.Step{fakessh.DieBySignal(syscall.SIGKILL)}, 1, "exited: 137 ("},
+		} {
+			t.Run(mode.name+"/"+tc.name, func(t *testing.T) {
+				env := testutil.NewEnv(t, fakesshBin, fakessh.Scenario{"h": {tc.steps}, "good": {{fakessh.Stdout("fine")}}})
+				args := []string{"-e", "-c", "off", "-x", env.FakeSSH, "-f", hostsFile(t, "good", "h"), "cmd"}
+				if mode.flag != "" {
+					args = append([]string{mode.flag}, args...)
+				}
+				p := start(t, env, "", args...)
+				if code := p.wait(t); code != tc.wantExit {
+					t.Errorf("exit %d, want %d; stderr %q", code, tc.wantExit, p.stderr.String())
+				}
+				if !strings.Contains(p.stdout.String(), "[h] "+tc.wantLine) {
+					t.Errorf("stdout lacks %q:\n%s", "[h] "+tc.wantLine, p.stdout.String())
+				}
+			})
+		}
 	}
 }

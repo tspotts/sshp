@@ -85,3 +85,24 @@ func TestGroupModeConcurrentRunKeepsEachTargetsLinesUnderItsHeader(t *testing.T)
 		t.Errorf("stderr %q", p.stderr.String())
 	}
 }
+
+// Upstream's issue 17: output beyond what the pipe buffers hold must not be
+// cut off, in line mode (TestLargeOutputIsHandledWithoutLoss) and in group
+// mode.
+func TestGroupModeLargeOutputIsHandledWithoutLoss(t *testing.T) {
+	const count = 200000
+	env := testutil.NewEnv(t, fakesshBin, fakessh.Scenario{"h": {{fakessh.Generate("stdout", count, 0)}}})
+	p := start(t, env, "", "-g", "-x", env.FakeSSH, "-f", hostsFile(t, "h"), "cmd")
+	if code := p.wait(t); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	got := strings.Split(strings.TrimSuffix(p.stdout.String(), "\n"), "\n")
+	if len(got) != count+1 || got[0] != "[h]" {
+		t.Fatalf("%d lines (first %q), want a header and %d lines", len(got), got[0], count)
+	}
+	for i, l := range got[1:] {
+		if want := fmt.Sprintf("line %d", i+1); l != want {
+			t.Fatalf("line %d is %q, want %q", i+1, l, want)
+		}
+	}
+}

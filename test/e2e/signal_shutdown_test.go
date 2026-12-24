@@ -37,6 +37,7 @@ func startLive(t *testing.T, env *testutil.Env, stdout io.Writer, args ...string
 	if stdout != nil {
 		l.cmd.Stdout = stdout
 	}
+	guardProcessGroup(t, l.cmd)
 	if err := l.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
