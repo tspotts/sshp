@@ -175,10 +175,14 @@ func TestTimeoutDoesNotFireWhileSSHHasExitedAndOnlyThePipeIsHeld(t *testing.T) {
 	// is draining for the 2s WaitDelay. The deadline passes in that window:
 	// ssh was done in time, so the Target must not be marked timed out.
 	h, clk := newTimedHarness(t, fakessh.Scenario{
-		"leaky": {{fakessh.Stdout("hello"), fakessh.HoldPipe(), fakessh.Exit(0)}},
+		"leaky": {{fakessh.Gate(), fakessh.Stdout("hello"), fakessh.HoldPipe(), fakessh.Exit(0)}},
 	}, time.Second, 1, "leaky")
 	wait := h.start(t)
+	h.WaitStarted("leaky")
+	// The gate keeps ssh alive until the timer is seen armed; without it ssh
+	// can exit and disarm before the test looks.
 	waitPending(t, clk, 1, "the timeout timer")
+	h.Release("leaky")
 	// ssh's exit disarms the deadline timer, which is what can be observed.
 	waitPending(t, clk, 0, "ssh's exit to disarm the deadline")
 	clk.Advance(time.Second)
