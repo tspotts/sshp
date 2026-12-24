@@ -227,3 +227,26 @@ func TestJoinStillShowsExitLinesWhenAsked(t *testing.T) {
 		t.Errorf("stdout %q", got)
 	}
 }
+
+func TestAttemptStartIsInvisibleOutsideJoinMode(t *testing.T) {
+	for _, group := range []bool{false, true} {
+		var out, errOut strings.Builder
+		events := []output.Event{
+			output.Start(0, "a"),
+			output.Line("a", output.Stdout, "one").ForTarget(0),
+			output.AttemptStart(0, "a", 2),
+			output.Line("a", output.Stdout, "two").ForTarget(0),
+			output.Done(0, "a"),
+		}
+		if err := output.NewPrinter(&out, &errOut, output.Options{Group: group}).Run(feed(events...)); err != nil {
+			t.Fatal(err)
+		}
+		want := "[a] one\n[a] two\n"
+		if group {
+			want = "[a]\none\ntwo\n"
+		}
+		if out.String() != want || errOut.String() != "" {
+			t.Errorf("group=%v: stdout %q stderr %q, want %q and nothing", group, out.String(), errOut.String(), want)
+		}
+	}
+}

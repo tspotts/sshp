@@ -49,10 +49,11 @@ import (
 // (JoinOptions.Labels), each in one of the three TargetStates. It is
 // driven by KindStart (a Target took a Slot), KindLine and KindDone.
 //
-//   - Retries (#18): when an Attempt is retried the Target's earlier output
-//     must go. joinTarget.reset does exactly that (buffer, hash and
-//     truncation flag), leaving the Target in flight. #18 adds an Event for
-//     "new Attempt starts" and calls it from joinState.observe.
+//   - Retries (#18): join keeps only the final Attempt's output. The
+//     supervisor sends a KindAttempt Event (AttemptStart) before a retry
+//     Attempt's output; observe answers it with joinTarget.reset, which drops
+//     the buffer, hash and truncation flag and leaves the Target in flight.
+//     The retry notice itself is an ordinary KindMessage on stderr.
 //   - Interrupt (#20): joinState.targets(state) lists the Targets in a state,
 //     counts says how many are in each, and group renders any subset of
 //     Targets as the same summary lines. "interrupted: M of N finished" is
@@ -174,7 +175,7 @@ func newJoinState(o JoinOptions) *joinState {
 // reports whether it did. Everything else is for the line-mode handler.
 func (s *joinState) observe(e Event) bool {
 	switch e.Kind {
-	case KindStart, KindLine, KindDone:
+	case KindStart, KindLine, KindDone, KindAttempt:
 	default:
 		return false
 	}
@@ -190,6 +191,10 @@ func (s *joinState) observe(e Event) bool {
 			t.state = InFlight
 		}
 		t.add(e.Text, s.max)
+	case KindAttempt:
+		// A retry: only the final Attempt's output is kept.
+		t.state = InFlight
+		t.reset()
 	case KindDone:
 		t.state = Finished
 	}

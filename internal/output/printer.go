@@ -20,9 +20,10 @@
 //
 // -e and -d are rendered from one KindExit Event, which carries the pid, exit
 // status, elapsed time and Attempt count; the supervisor always sends it and
-// Options decides what is shown. When retries arrive nothing in the supervisor
-// contract changes: Attempts is already there, and exitLine appends it to the
-// parenthesis once it is above 1 ("(T ms, 3 attempts)").
+// Options decides what is shown. Attempts counts retries too, and exitLine
+// appends it to the parenthesis once it is above 1 ("(T ms, 3 attempts)").
+// The retry notice "[label] retrying (2/3): ssh exited 255" is a Message, so it
+// goes to stderr in every mode and leaves group headers and join output alone.
 //
 // Unspecified choices made here:
 //
@@ -84,6 +85,10 @@ const (
 	KindDone
 	// KindStatus is a status report (SIGUSR1); see StatusReport.
 	KindStatus
+	// KindAttempt says a retry Attempt of a Target is starting (Attempts is
+	// its number, at least 2). Only join mode uses it: it throws away the
+	// output of the Attempts before.
+	KindAttempt
 )
 
 // Event is one thing for the printer to present.
@@ -100,7 +105,7 @@ type Event struct {
 	Pid      int
 	ExitCode int
 	Elapsed  time.Duration // from the Target's first spawn to its last reap
-	Attempts int           // how many Attempts the Target took, at least 1
+	Attempts int           // how many Attempts the Target took, at least 1; for KindAttempt, the number of the one starting
 
 	// KindStatus only.
 	Report StatusReport
@@ -124,6 +129,12 @@ func (e Event) ForTarget(i int) Event {
 
 // Start is an Event for the Target at index i taking a Slot.
 func Start(i int, label string) Event { return Event{Kind: KindStart, Label: label, Target: i} }
+
+// AttemptStart is an Event for Attempt number n (a retry, so n >= 2) of the
+// Target at index i starting, sent before any Event about its output.
+func AttemptStart(i int, label string, n int) Event {
+	return Event{Kind: KindAttempt, Label: label, Target: i, Attempts: n}
+}
 
 // Done is an Event for the Target at index i being finished, sent after every
 // Event about its output.
@@ -204,7 +215,7 @@ func (p *Printer) handle(e Event) error {
 		return nil
 	}
 	switch e.Kind {
-	case KindStart, KindDone:
+	case KindStart, KindDone, KindAttempt:
 		return nil
 	case KindLine:
 		if p.opts.Silent {

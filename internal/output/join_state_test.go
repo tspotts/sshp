@@ -53,3 +53,22 @@ func TestJoinStateGroupRendersOnlyTheTargetsGiven(t *testing.T) {
 		t.Errorf("got %q want %q", got, want)
 	}
 }
+
+func TestJoinStateAttemptStartDiscardsTheEarlierAttemptAndKeepsTheTargetInFlight(t *testing.T) {
+	s := newJoinState(JoinOptions{Labels: []string{"a", "b"}, MaxOutput: 4})
+	// The first Attempt overflowed the cap, so it was truncated as well.
+	observeAll(s, Start(0, "a"), Line("a", Stderr, "first attempt, long").ForTarget(0))
+	if !s.targets[0].truncated {
+		t.Fatal("setup: the first Attempt should have been truncated")
+	}
+	observeAll(s, AttemptStart(0, "a", 2))
+	if s.targets[0].state != InFlight {
+		t.Errorf("state %v after a retry starts, want InFlight", s.targets[0].state)
+	}
+	observeAll(s, Line("a", Stdout, "ok").ForTarget(0), Done(0, "a"),
+		Start(1, "b"), Line("b", Stdout, "ok").ForTarget(1), Done(1, "b"))
+	want := "finished with 1 unique result\n\nhosts (2/2): a b\nok\n\n"
+	if got := s.summary(Painter{}); got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+}
